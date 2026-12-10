@@ -1,54 +1,74 @@
-# Compaction Checkpoint (v0.5) — IIPS Deterministic Checkpoints & Mind-Map MCP App for Any AI
+# Compaction Checkpoint (v0.5.1) — Local-First Epistemic Ledger & Deterministic Checkpoint Renderer
 
-English | [简体中文](README_ZH.md) | [Live Mind-Map Demo](https://uta-33.github.io/compaction-checkpoint/)
+English | [简体中文](README_ZH.md) | [Interactive Browser Demo (Example Fixture)](https://uta-33.github.io/compaction-checkpoint/)
 
-> **A zero-dependency external checkpoint, epistemic ledger, and interactive mind-map layer complementary to every mainstream LLM.**
-> Instead of asking an LLM to recursively summarize its own bloated context (slow, lossy, prone to repeating dead ends), this system maintains a local Single Source of Truth (`library.json` + handoff notes) indexed by an **IIPS 4-tier directory (`L0 → L3`) + inverted keyword index**, rendering deterministic checkpoints in **<1 ms with 0 extra LLM calls**.
-
----
-
-## Real-World Measurements (23-Turn / 96-Step Live Session)
-
-| Metric | Raw Context / LLM Compaction | **Compaction Checkpoint (IIPS)** |
-| :--- | :--- | :--- |
-| **Active Context vs. Checkpoint** | `204.8K tokens` | **`~323 tokens` (99.8% smaller)** |
-| **Render Latency** | 5,000–19,000 ms (LLM call) | **`0.03 ms` (deterministic local render)** |
-| **Extra LLM Cost** | Tokens + quota | **`0` LLM calls ($0 overhead)** |
-| **Dead-End Prevention** | Negative results lost in summary | **Explicit `negative` (`阴性`) status boost** |
-| **Visualization & Telemetry** | Text only | **Interactive SVG Mind-Map + local token / turn / cache-hit telemetry** |
+> **A local-first epistemic ledger and deterministic checkpoint renderer for MCP-compatible clients and CLI-capable agents.**
+> Explicitly store verified findings (`成立`), borderline items (`边缘`), **disproved dead ends (`阴性`)**, and open tasks (`未验证`) in auditable local files (`library.json` + handoff notes), and deterministically render structured checkpoints with **0 LLM calls during rendering** to help mitigate context loss and repeated dead ends across long sessions.
 
 ---
 
-## Multi-AI Compatibility Matrix
+## Scope & Honest Boundaries
 
-| AI Client / Harness | Integration | Adapter |
-| :--- | :--- | :--- |
-| **Google Antigravity** | Native Plugin + Side-Pane / Full-Page **Mind-Map MCP App** + live local transcript telemetry | [adapters/antigravity-plugin/](adapters/antigravity-plugin/README.md) |
-| **Claude Code** | Zero-dep MCP Server (Python 3 or Node.js) + `CLAUDE.md` | [adapters/claude-code/](adapters/claude-code/README.md) |
-| **Cursor** | `.cursor/rules/compaction-checkpoint.mdc` + `.cursor/mcp.json` | [adapters/cursor/](adapters/cursor/README.md) |
-| **OpenAI Codex / Windsurf / Generic** | `AGENTS.md` + MCP Server / CLI | [adapters/codex-universal/](adapters/codex-universal/README.md) |
-| **DeepSeek Harness (DSH)** | Original reference plugin ([`UTA-33/dsh-compaction-checkpoint`](https://github.com/UTA-33/dsh-compaction-checkpoint)) | [adapters/dsh/](adapters/dsh/README.md) |
-| **Browser Demo (Zero Install)** | Standalone HTML / GitHub Pages Mind-Map | [Live Demo](https://uta-33.github.io/compaction-checkpoint/) |
+| Question | Answer |
+| :--- | :--- |
+| **What it stores** | Plain-text `library.json` (epistemic ledger with `recordType`, `verificationStatus`, `provenance`, `scope`, and change `history`), Markdown handoff notes, session-scoped `turns.json` (default `unverified`), and secret-redacted L3 `.jsonl` raw archives. |
+| **What it does NOT do automatically** | It does **not** magically replace reading source files, does **not** automatically verify whether an LLM's claim is true (ordinary turns default to `unverified`), and does **not** intercept host compaction unless the host exposes a compaction hook (as in the DSH prototype). |
+| **Cost boundary** | **Checkpoint rendering, keyword indexing, and local telemetry parsing make 0 LLM calls.** Normal conversation turns, tool calls, and asking an agent to edit the ledger still consume tokens normally. |
+| **Canonical backend** | **Python 3 (`src/mcp_app/server.py`)** is the canonical, tested backend (atomic writes, fail-closed corrupted JSON protection, L3 archiving, 22% size guard, MCP App UI). The Node.js modules (`src/core/`, `src/mcp/`) are maintained as a **reference / experimental** implementation. |
 
 ---
 
-## Architecture: IIPS 4-Tier Directory + Per-Turn Re-Learning Loop
+## Trigger & Automation Boundaries
 
 ```mermaid
 flowchart TB
-    T["Turn Completed (User + Assistant)"] --> L3["1. Archive raw messages to L3 JSONL (Fail-Closed)"]
-    L3 --> KW["2. Extract CN/EN keywords (extractKeywords)"]
-    KW --> L2["3. Update L2 fact/turn nodes + Inverted Index (verified / borderline / negative / unverified)"]
-    L2 --> L1["4. Consolidate L1 workstream summaries & L0 global overview"]
-    L1 --> R["5. Query-aware IIPS retrieval + deterministic <compacted-summary>"]
-    R --> UI["Side-Pane Interactive Mind-Map + 0-Cost Local Telemetry"]
+    U["User / Agent / Host Hook"] -->|"Explicit call or rule trigger"| A["1. Archive raw turn to L3 JSONL (Fail-Closed + Secret Redaction)"]
+    A --> B["2. Record session-scoped turn_observation (default: unverified)"]
+    B --> C["3. Deterministic IIPS keyword extraction & inverted index search"]
+    L["Human / Agent curated library.json (verified / partial / rejected / unverified)"] --> C
+    C --> D["4. Deterministic <compacted-summary> render (0 LLM calls)"]
+    D --> M["Used standalone (template) or prepended to host summary (both/hybrid)"]
 ```
+
+- **Automated locally by code**: secret redaction, atomic disk persistence, L3 JSONL archiving, keyword extraction, inverted-index scoring, deterministic rendering, and local transcript telemetry parsing.
+- **Driven by user or agent rules**: deciding whether a finding is `verified` vs. `rejected` (`阴性`), adding evidence/scope, and maintaining Markdown handoff notes.
+- **Host-specific**: intercepting built-in compaction directly (demonstrated in [`UTA-33/dsh-compaction-checkpoint`](https://github.com/UTA-33/dsh-compaction-checkpoint)).
 
 ---
 
-## Quick Start
+## Platform Verification Status
 
-### 1. Python 3 Zero-Dependency MCP App Server (Recommended)
+| Platform / Client | Status | Notes |
+| :--- | :--- | :--- |
+| **Google Antigravity** | **Verified (End-to-End)** | Tested on Windows with Python 3.14: global plugin bundle + side-pane & sidebar Mind-Map MCP App + live local `transcript.jsonl` telemetry + per-conversation mode switch (`off` / `template` / `both`). See [adapters/antigravity-plugin/](adapters/antigravity-plugin/README.md). |
+| **DeepSeek Harness (DSH)** | **Verified Prototype** | Original compaction-hook prototype at [`UTA-33/dsh-compaction-checkpoint`](https://github.com/UTA-33/dsh-compaction-checkpoint). See [adapters/dsh/](adapters/dsh/README.md). |
+| **Claude Code** | **Integration Guide (Unverified E2E)** | Standard stdio MCP config + `CLAUDE.md` snippet in [adapters/claude-code/](adapters/claude-code/README.md). |
+| **Cursor** | **Integration Guide (Unverified E2E)** | `.cursor/rules/compaction-checkpoint.mdc` + `.cursor/mcp.json` in [adapters/cursor/](adapters/cursor/README.md). |
+| **Codex / Windsurf / Generic CLI** | **Integration Guide (Unverified E2E)** | `AGENTS.md` + CLI/MCP usage in [adapters/codex-universal/](adapters/codex-universal/README.md). |
+| **Browser Demo** | **Example Fixture (Offline)** | [Live Demo](https://uta-33.github.io/compaction-checkpoint/) runs offline with sample data clearly labeled as Demo Fixture. |
+
+---
+
+## Evidence: Measured vs. Estimated vs. Pending
+
+- **Measured (Unit & Fault-Injection Tests)**: `python -m unittest discover -s tests -p "test_*.py" -v` covers CN/EN keyword extraction, `recordType` / `verificationStatus` separation (ordinary turns never auto-promoted to `verified`), corrupted JSON fail-closed refusal (prevents silent overwrite), path boundary enforcement, secret redaction in L3 archives, session isolation, and per-conversation mode switching.
+- **Measured (Reproducible Local Render Latency)**: Run `python bench/run.py` to reproduce median / p95 / p99 local render latency (in-process vs. disk-read) and character/estimated-token sizes on your machine.
+- **Estimated / Single-Session Observation**: In a single observed 23-turn / 96-step Antigravity session, the platform reported `204.8K` active context tokens while a curated ledger checkpoint rendered to `~323 estimated tokens (chars / 2.2)` — a **size ratio of ~0.16%**. Note: these are *not* information-equivalent representations; the checkpoint preserves curated state/dead-ends rather than verbatim source code.
+- **Pending Verification (Planned v0.6)**: Multi-task 4-arm continuation benchmark (Raw Context vs. LLM Summary vs. IIPS Checkpoint vs. Hybrid `IIPS + LLM Summary`) measuring task completion, constraint retention, and dead-end repetition rate.
+
+---
+
+## Quick Start (Canonical Python 3 Backend)
+
+```bash
+# 1. Run unit & fault-injection tests (zero external dependencies)
+python -m unittest discover -s tests -p "test_*.py" -v
+
+# 2. Run reproducible local benchmark (median / p95 / p99)
+python bench/run.py
+```
+
+Mount in any MCP-compatible client:
 ```json
 {
   "mcpServers": {
@@ -61,17 +81,6 @@ flowchart TB
     }
   }
 }
-```
-Run the Python unit tests:
-```bash
-python -m unittest discover -s tests -p "test_*.py" -v
-```
-
-### 2. Node.js Core, Tests & CLI
-```bash
-npm test
-npm run demo
-node src/cli.js render --query "next step"
 ```
 
 ---

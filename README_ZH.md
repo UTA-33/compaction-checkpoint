@@ -1,63 +1,53 @@
-# Compaction Checkpoint (v0.5) — 基于 IIPS 分级索引的跨平台 AI 检查点与脑图插件
+# Compaction Checkpoint (v0.5.1) — 本地优先的认识论台账与确定性检查点渲染器
 
-[English](README.md) | 简体中文 | [在线脑图演示](https://uta-33.github.io/compaction-checkpoint/)
+[English](README.md) | 简体中文 | [在线脑图演示（示例数据）](https://uta-33.github.io/compaction-checkpoint/)
 
-> **与所有主流 LLM 互补的外置“每轮巩固 + 分级脑图 + 关键词检索”检查点系统：**
-> 放弃让大模型在长对话后“递归自我总结”，改为**外置结构化台账（`library.json`）+ 接续笔记（`接续笔记.md`）+ IIPS 四级目录与倒排索引**，以 **0 模型调用、毫秒级确定性渲染** 保持硬事实与阴性防踩坑记忆，并自带**侧边栏交互式脑图与 0 花销实时遥测**。
+> **面向支持 MCP / CLI 的 AI Agent 的可审计跨会话状态层：**
+> 以本地明文台账（`library.json`）与接续笔记显式保存**已验证结论（`成立`）**、**待确认项（`边缘`）**、**已否决路径（`阴性`）**与**待办（`未验证`）**；在检查点渲染阶段以 **0 模型调用** 的确定性方式生成 `<compacted-summary>`，帮助缓解长对话后的目标漂移与重复踩坑。
 
 ---
 
-## 实测效果（来自真实 23 轮 / 96 步连续开发会话）
+## 定位与诚实边界
 
-| 指标 | 传统长上下文 / LLM 摘要 | **Compaction Checkpoint (IIPS)** |
+| 问题 | 说明 |
+| :--- | :--- |
+| **保存什么** | 明文 `library.json`（显式区分 `recordType` 记录来源与 `verificationStatus` 验证状态，记录 `scope` 适用条件与变更 `history`）、Markdown 接续笔记、按会话隔离的 `turns.json`（普通轮次默认 `未验证`），以及脱敏后的 L3 `.jsonl` 原始归档。 |
+| **不会自动做什么** | **不会**替代模型阅读最新源码；**不会**把普通对话或模型回复自动标成 `成立`；在没有宿主 compaction 钩子的客户端上，**不会**自动拦截宿主的原生压缩（仅 DSH 原型演示了直接拦截）。 |
+| **成本边界** | **检查点渲染、关键词建索引与本地日志统计本身为 0 模型调用。** 日常正常对话、工具调用以及让 Agent 帮忙维护台账仍会正常消耗 Token。 |
+| **唯一正式后端** | **Python 3（`src/mcp_app/server.py`）** 为唯一正式核心（包含原子写入、损坏 JSON 拒覆盖保护、路径越界检查、密钥脱敏 L3 归档、22% 熔断与脑图 MCP App）。Node.js 目录（`src/core/`、`src/mcp/`）目前定位为**参考/实验实现**。 |
+
+---
+
+## 平台验收状态（如实区分「已实机验证」与「接入文档」）
+
+| 平台 / 客户端 | 当前状态 | 说明 |
 | :--- | :--- | :--- |
-| **当前上下文 vs 检查点体积** | `204.8K tokens`（原生上下文） | **`~323 tokens`（体积节省 99.8%）** |
-| **生成耗时** | 5,000–19,000 ms（调模型总结） | **`0.03 ms`（纯本地确定性渲染）** |
-| **额外模型花销** | 消耗 Token 与配额 | **`0` 模型调用（$0 额外成本）** |
-| **防重复踩坑能力** | 摘要易丢失已否决细节 | **显式 `阴性` 状态高权重召回** |
-| **可视化与监控** | 纯文本 | **交互式 SVG 脑图（滚轮缩放/拖拽/主线折叠）+ 本地真实 Token/轮次/缓存命中率** |
+| **Google Antigravity** | **已实机验证** | 在 Windows + Python 3.14 实测跑通：全局插件 + 右侧栏/全屏交互式脑图 MCP App + 本地 `transcript.jsonl` 遥测 + 按对话独立三档开关（`官方` / `仅检查点` / `混合`）。见 [adapters/antigravity-plugin/](adapters/antigravity-plugin/README.md)。 |
+| **DeepSeek Harness (DSH)** | **已验证原型** | 原始 compaction 拦截原型：[`UTA-33/dsh-compaction-checkpoint`](https://github.com/UTA-33/dsh-compaction-checkpoint)。见 [adapters/dsh/](adapters/dsh/README.md)。 |
+| **Claude Code** | **接入文档（待端到端实机验收）** | 标准 stdio MCP 配置与 `CLAUDE.md` 协议：[adapters/claude-code/](adapters/claude-code/README.md)。 |
+| **Cursor** | **接入文档（待端到端实机验收）** | `.cursor/rules/compaction-checkpoint.mdc` 与 `.cursor/mcp.json`：[adapters/cursor/](adapters/cursor/README.md)。 |
+| **Codex / Windsurf / 通用 CLI** | **接入文档（待端到端实机验收）** | `AGENTS.md` 与命令行说明：[adapters/codex-universal/](adapters/codex-universal/README.md)。 |
+| **浏览器在线 Demo** | **离线示例数据（Demo Fixture）** | [在线演示](https://uta-33.github.io/compaction-checkpoint/) 离线运行时会明确标注为示例数据，非实时会话遥测。 |
 
 ---
 
-## 多 AI 平台适配矩阵（一套核心，全平台通用）
+## 证据边界：实测 / 估算 / 待验证
 
-| 平台 / 客户端 | 接入方式 | 适配文件 |
-| :--- | :--- | :--- |
-| **Google Antigravity** | 原生插件 + 侧边栏/全屏 **交互式脑图 MCP App** + 实时日志遥测 | [adapters/antigravity-plugin/](adapters/antigravity-plugin/README.md) |
-| **Claude Code** | 标准 MCP Server（Python 3 / Node.js）+ `CLAUDE.md` 规则 | [adapters/claude-code/](adapters/claude-code/README.md) |
-| **Cursor** | `.cursor/rules/compaction-checkpoint.mdc` + `.cursor/mcp.json` | [adapters/cursor/](adapters/cursor/README.md) |
-| **OpenAI Codex / Windsurf / 通用 Agent** | `AGENTS.md` 协议 + MCP Server / CLI | [adapters/codex-universal/](adapters/codex-universal/README.md) |
-| **DeepSeek Harness (DSH)** | 原始参考实现插件（[`UTA-33/dsh-compaction-checkpoint`](https://github.com/UTA-33/dsh-compaction-checkpoint)） | [adapters/dsh/](adapters/dsh/README.md) |
-| **免安装浏览器体验** | 单文件离线 / GitHub Pages 脑图工作台 | [在线演示](https://uta-33.github.io/compaction-checkpoint/) |
+* **已实测（单元测试 + 故障注入测试）**：运行 `python -m unittest discover -s tests -p "test_*.py" -v` 验证：普通轮次不自动标 `成立`、损坏 JSON 显式报错拒绝覆盖、路径越界拦截、L3 归档常见密钥脱敏、跨会话隔离与单对话三档开关。
+* **已实测（可复现本地渲染性能脚本）**：运行 `python bench/run.py` 输出本机环境、数据规模、median / p95 / p99 耗时以及标注为 `estimated tokens (chars / 2.2)` 的体积数据。
+* **单会话观察（尺寸对比，非等价信息语义压缩率）**：在一次 23 轮 / 96 步的本地 Antigravity 会话观察中，平台报告活跃上下文为 `204.8K tokens`，预先整理的台账渲染出的检查点约 `~323 estimated tokens`（尺寸比约 `0.16%`）。两者不是等价信息表示，检查点保留的是结构化认知状态与禁区而非完整源码。
+* **待验证（计划 v0.6）**：20–30 任务的四组对照接续实验（原始长上下文 vs 普通 LLM 摘要 vs IIPS 检查点 vs IIPS + LLM 混合），客观检验任务完成率与已否决路线重复率。
 
 ---
 
-## 快速开始
+## 快速开始（Python 3 正式后端）
 
-### 1. Python 3 零依赖 MCP App（推荐，含脑图 UI + 实时遥测）
-```json
-{
-  "mcpServers": {
-    "iips-mindmap": {
-      "command": "python",
-      "args": ["/path/to/compaction-checkpoint/src/mcp_app/server.py"],
-      "env": {
-        "CHECKPOINT_KB_DIR": "/path/to/knowledge-base"
-      }
-    }
-  }
-}
-```
-运行单元测试：
 ```bash
+# 运行单元与故障注入测试（零第三方依赖）
 python -m unittest discover -s tests -p "test_*.py" -v
-```
 
-### 2. Node.js 零依赖核心与 CLI
-```bash
-npm test
-npm run demo
-node src/cli.js render --query "下一步"
+# 运行可复现本地性能基准（输出 median / p95 / p99）
+python bench/run.py
 ```
 
 ---
