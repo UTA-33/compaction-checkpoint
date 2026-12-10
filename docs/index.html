@@ -261,6 +261,11 @@
       <span class="save-status" id="saveStatus"></span>
     </div>
     <div class="toolbar">
+      <div class="tabs" id="modeTabs" title="Per-conversation compaction mode">
+        <button data-mode="off" id="mOff">Official</button>
+        <button data-mode="template" id="mTpl">Checkpoint</button>
+        <button data-mode="both" id="mBoth" class="active">Hybrid</button>
+      </div>
       <div class="tabs" id="viewTabs">
         <button data-view="mindmap" class="active" id="tabMap">Mind-Map</button>
         <button data-view="progress" class="narrow-only" id="tabProg">Progress</button>
@@ -354,12 +359,14 @@
     const I18N = {
       zh: {
         title: 'IIPS 脑图与个人知识库', badge: '0 模型花销 · 本地实时落盘',
+        mOff: '官方', mTpl: '仅检查点', mBoth: '混合',
         tabMap: '脑图', tabProg: '主线进度', tabEdit: '编辑/新增', tabCp: '检查点', refresh: '刷新',
         kContext: '当前上下文占用', kTurns: '对话轮次 / 模型步数', kCache: '缓存命中率 (Prompt Cache)', kProg: '知识库进度 / 阴性防踩坑',
         expandAll: '全部展开', collapseAll: '全部折叠', reset: '重置', searchPh: 'IIPS 关键词高亮检索...',
       },
       en: {
         title: 'IIPS Mind-Map & Knowledge Base', badge: '0 LLM Cost · Deterministic Local State',
+        mOff: 'Official', mTpl: 'Checkpoint', mBoth: 'Hybrid',
         tabMap: 'Mind-Map', tabProg: 'Progress', tabEdit: 'Edit', tabCp: 'Checkpoint', refresh: 'Refresh',
         kContext: 'Active Context', kTurns: 'Turns / Model Steps', kCache: 'Prompt Cache Hit', kProg: 'Progress / Negative Guards',
         expandAll: 'Expand All', collapseAll: 'Collapse All', reset: 'Reset', searchPh: 'IIPS keyword search...',
@@ -369,6 +376,9 @@
       const t = I18N[lang];
       document.getElementById('appTitle').textContent = t.title;
       document.getElementById('appBadge').textContent = t.badge;
+      document.getElementById('mOff').textContent = t.mOff;
+      document.getElementById('mTpl').textContent = t.mTpl;
+      document.getElementById('mBoth').textContent = t.mBoth;
       document.getElementById('tabMap').textContent = t.tabMap;
       document.getElementById('tabProg').textContent = t.tabProg;
       document.getElementById('tabEdit').textContent = t.tabEdit;
@@ -547,7 +557,11 @@
       }
       document.getElementById('mProgress').textContent = `${st.progressPct}% · 阴性 ${st.counts['阴性'] || 0}`;
       document.getElementById('mLatencySub').textContent = `本地渲染 ${st.renderMs} ms · 0 模型花销`;
-      document.getElementById('fullCpOut').textContent = payload.checkpointText || '';
+      const activeMode = payload.sessionMode || 'both';
+      document.querySelectorAll('#modeTabs button').forEach(b => b.classList.toggle('active', b.dataset.mode === activeMode));
+      document.getElementById('fullCpOut').textContent = activeMode === 'off'
+        ? (lang === 'en' ? '(Official mode selected for this conversation — deterministic checkpoint disabled.)' : '(当前对话已切换为「官方」模式：不注入 IIPS 检查点，仅保留本地脑图记录。)')
+        : (payload.checkpointText || '');
     }
 
     function renderSidebar() {
@@ -866,6 +880,12 @@
       const btn = e.target.closest('button');
       if (!btn) return;
       switchView(btn.dataset.view);
+    });
+    document.getElementById('modeTabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn || !payload) return;
+      payload.sessionMode = btn.dataset.mode;
+      renderMetrics();
     });
     document.getElementById('refreshBtn').addEventListener('click', async () => {
       const fresh = await callServerTool('app_load_state', {});
