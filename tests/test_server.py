@@ -18,14 +18,17 @@ class TestIIPSServer(unittest.TestCase):
         self.orig_kb = server.KB_DIR
         self.orig_lib = server.LIBRARY_PATH
         self.orig_notes = server.NOTES_PATH
+        self.orig_modes = server.MODES_PATH
         server.KB_DIR = Path(self.tmp.name)
         server.LIBRARY_PATH = server.KB_DIR / "library.json"
         server.NOTES_PATH = server.KB_DIR / "notes" / "接续笔记.md"
+        server.MODES_PATH = server.KB_DIR / "session_modes.json"
 
     def tearDown(self):
         server.KB_DIR = self.orig_kb
         server.LIBRARY_PATH = self.orig_lib
         server.NOTES_PATH = self.orig_notes
+        server.MODES_PATH = self.orig_modes
         self.tmp.cleanup()
 
     def test_extract_keywords_cn_en(self):
@@ -70,6 +73,15 @@ class TestIIPSServer(unittest.TestCase):
         self.assertIn("<compacted-summary", text)
         self.assertIn("已否决 / 勿重复尝试", text)
         self.assertEqual(res["structuredContent"]["stats"]["llmCalls"], 0)
+
+    def test_per_conversation_mode_switch(self):
+        self.assertEqual(server.get_session_mode("conv-A"), "both")
+        server.set_session_mode("conv-A", "off")
+        server.set_session_mode("conv-B", "template")
+        self.assertEqual(server.get_session_mode("conv-A"), "off")
+        self.assertEqual(server.get_session_mode("conv-B"), "template")
+        res = server.handle_tool("app_set_session_mode", {"conversationId": "conv-A", "mode": "both"})
+        self.assertEqual(res["structuredContent"]["sessionMode"], "both")
 
 
 if __name__ == "__main__":
