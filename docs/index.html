@@ -358,24 +358,26 @@
     let lang = (navigator.language || 'en').toLowerCase().startsWith('zh') ? 'zh' : 'en';
     const I18N = {
       zh: {
-        title: 'IIPS 脑图与个人知识库', badge: '0 模型花销 · 本地实时落盘',
+        title: 'IIPS 脑图与个人知识库', badge: '离线演示模式（Example Fixture · 非实时遥测）',
+        liveBadge: '已连接本地服务（Live · 渲染 0 模型调用）',
         mOff: '官方', mTpl: '仅检查点', mBoth: '混合',
         tabMap: '脑图', tabProg: '主线进度', tabEdit: '编辑/新增', tabCp: '检查点', refresh: '刷新',
-        kContext: '当前上下文占用', kTurns: '对话轮次 / 模型步数', kCache: '缓存命中率 (Prompt Cache)', kProg: '知识库进度 / 阴性防踩坑',
+        kContext: '示例上下文 / 台账体积', kTurns: '示例轮次 / 步数', kCache: '示例缓存命中 (Demo)', kProg: '台账进度 / 阴性防踩坑',
         expandAll: '全部展开', collapseAll: '全部折叠', reset: '重置', searchPh: 'IIPS 关键词高亮检索...',
       },
       en: {
-        title: 'IIPS Mind-Map & Knowledge Base', badge: '0 LLM Cost · Deterministic Local State',
+        title: 'IIPS Mind-Map & Knowledge Base', badge: 'Offline Demo Mode (Example Fixture · Not Live Telemetry)',
+        liveBadge: 'Connected to Local Server (Live · 0 LLM Calls on Render)',
         mOff: 'Official', mTpl: 'Checkpoint', mBoth: 'Hybrid',
         tabMap: 'Mind-Map', tabProg: 'Progress', tabEdit: 'Edit', tabCp: 'Checkpoint', refresh: 'Refresh',
-        kContext: 'Active Context', kTurns: 'Turns / Model Steps', kCache: 'Prompt Cache Hit', kProg: 'Progress / Negative Guards',
+        kContext: 'Example Context vs. Ledger', kTurns: 'Example Turns / Steps', kCache: 'Example Cache Hit (Demo)', kProg: 'Ledger Progress / Negative Guards',
         expandAll: 'Expand All', collapseAll: 'Collapse All', reset: 'Reset', searchPh: 'IIPS keyword search...',
       },
     };
     function applyLang() {
       const t = I18N[lang];
       document.getElementById('appTitle').textContent = t.title;
-      document.getElementById('appBadge').textContent = t.badge;
+      document.getElementById('appBadge').textContent = inHost ? t.liveBadge : t.badge;
       document.getElementById('mOff').textContent = t.mOff;
       document.getElementById('mTpl').textContent = t.mTpl;
       document.getElementById('mBoth').textContent = t.mBoth;
@@ -510,7 +512,7 @@
       const neg = proj.entries.filter(e => e.status === '阴性').map(e => `- [${e.line}][阴性/勿重踩] ${e.claim}`);
       const open = proj.entries.filter(e => e.status === '边缘' || e.status === '未验证').map(e => `- [${e.line}][${e.status}] ${e.claim}`);
       const cp = `<compacted-summary source="deterministic-checkpoint" engine="iips">\n### L0/L1 分级目录与项目进度\n${l1.join('\n')}\n\n### 待推进 / 边缘项\n${open.join('\n') || '- (无)'}\n\n### 已否决 / 勿重复尝试\n${neg.join('\n') || '- (无)'}\n</compacted-summary>`;
-      const renderMs = Math.max(0.03, Number((performance.now() - t0).toFixed(2)));
+      const renderMs = Number((performance.now() - t0).toFixed(3));
       const activeTotal = proj.entries.length - counts.阴性;
       const estTokens = Math.max(1, Math.round(cp.length / 2.2));
       payload.checkpointText = cp;
@@ -522,8 +524,8 @@
         renderMs,
         checkpointChars: cp.length,
         estCheckpointTokens: estTokens,
-        estSavedPctVsContext: Number(((1 - estTokens / 204824) * 100).toFixed(1)),
-        llmCalls: 0,
+        sizeRatioPct: Number(((estTokens / 204824) * 100).toFixed(2)),
+        renderLlmCalls: 0,
       };
     }
 
@@ -536,27 +538,41 @@
       return `${num} tok`;
     }
 
+    function fmtMs(ms) {
+      const n = Number(ms);
+      if (!Number.isFinite(n)) return '--';
+      return n < 0.1 ? '<0.1 ms' : `${n.toFixed(2)} ms`;
+    }
+
     function renderMetrics() {
       if (!payload || !payload.stats) return;
       const st = payload.stats;
       const tel = payload.telemetry || {};
+      const isDemo = !inHost;
       if (tel.available) {
-        document.getElementById('mContext').textContent = fmtTok(tel.latestContextTokens);
-        document.getElementById('mContextSub').textContent = `IIPS 检查点 ~${st.estCheckpointTokens} tok (省 ${st.estSavedPctVsContext}%)`;
-        document.getElementById('mTurns').textContent = `${tel.userTurns} 轮 / ${tel.modelSteps} 步`;
-        document.getElementById('mTurnsSub').textContent = `会话 ${tel.conversationId} · 输出 ${fmtTok(tel.totalOutputTokens)}`;
+        document.getElementById('mContext').textContent = fmtTok(tel.latestContextTokens) + (isDemo ? ' (Demo)' : '');
+        const ratioText = st.sizeRatioPct != null ? `size ratio ${st.sizeRatioPct}%` : '';
+        document.getElementById('mContextSub').textContent = isDemo
+          ? `Demo ledger ~${st.estCheckpointTokens} est. tok (${ratioText})`
+          : `Ledger ~${st.estCheckpointTokens} est. tok (${ratioText})`;
+        document.getElementById('mTurns').textContent = `${tel.userTurns} / ${tel.modelSteps}`;
+        document.getElementById('mTurnsSub').textContent = isDemo
+          ? `Example fixture (${tel.conversationId})`
+          : `Live ${tel.conversationId} · out ${fmtTok(tel.totalOutputTokens)}`;
         document.getElementById('mCache').textContent = `${tel.sessionCacheHitPct}%`;
-        document.getElementById('mCacheSub').textContent = `最近一步 ${tel.latestCacheHitPct}% · 命中 ${fmtTok(tel.totalCacheReadTokens)}`;
+        document.getElementById('mCacheSub').textContent = isDemo
+          ? `Fixture last step ${tel.latestCacheHitPct}%`
+          : `Last step ${tel.latestCacheHitPct}% · hit ${fmtTok(tel.totalCacheReadTokens)}`;
       } else {
         document.getElementById('mContext').textContent = `~${st.estCheckpointTokens} tok`;
-        document.getElementById('mContextSub').textContent = '未检测到本地会话日志';
+        document.getElementById('mContextSub').textContent = 'Estimated checkpoint tokens';
         document.getElementById('mTurns').textContent = '--';
-        document.getElementById('mTurnsSub').textContent = '等待会话记录';
+        document.getElementById('mTurnsSub').textContent = 'No transcript detected';
         document.getElementById('mCache').textContent = '--%';
-        document.getElementById('mCacheSub').textContent = '0 模型花销';
+        document.getElementById('mCacheSub').textContent = '0 LLM calls on render';
       }
       document.getElementById('mProgress').textContent = `${st.progressPct}% · 阴性 ${st.counts['阴性'] || 0}`;
-      document.getElementById('mLatencySub').textContent = `本地渲染 ${st.renderMs} ms · 0 模型花销`;
+      document.getElementById('mLatencySub').textContent = `Render ${fmtMs(st.renderMs)} · 0 LLM calls`;
       const activeMode = payload.sessionMode || 'both';
       document.querySelectorAll('#modeTabs button').forEach(b => b.classList.toggle('active', b.dataset.mode === activeMode));
       document.getElementById('fullCpOut').textContent = activeMode === 'off'
