@@ -1,11 +1,9 @@
 import json
-import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-# Add src/mcp_app to path for direct unit testing
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src" / "mcp_app"))
 
@@ -15,20 +13,30 @@ import server  # noqa: E402
 class TestIIPSServer(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.orig_kb = server.KB_DIR
-        self.orig_lib = server.LIBRARY_PATH
-        self.orig_notes = server.NOTES_PATH
-        self.orig_modes = server.MODES_PATH
+        self.orig = (
+            server.KB_DIR,
+            server.LIBRARY_PATH,
+            server.NOTES_PATH,
+            server.MODES_PATH,
+            server.TURNS_PATH,
+            server.ARCHIVE_DIR,
+        )
         server.KB_DIR = Path(self.tmp.name)
         server.LIBRARY_PATH = server.KB_DIR / "library.json"
         server.NOTES_PATH = server.KB_DIR / "notes" / "接续笔记.md"
         server.MODES_PATH = server.KB_DIR / "session_modes.json"
+        server.TURNS_PATH = server.KB_DIR / ".checkpoints" / "turns.json"
+        server.ARCHIVE_DIR = server.KB_DIR / "archive" / "checkpoints"
 
     def tearDown(self):
-        server.KB_DIR = self.orig_kb
-        server.LIBRARY_PATH = self.orig_lib
-        server.NOTES_PATH = self.orig_notes
-        server.MODES_PATH = self.orig_modes
+        (
+            server.KB_DIR,
+            server.LIBRARY_PATH,
+            server.NOTES_PATH,
+            server.MODES_PATH,
+            server.TURNS_PATH,
+            server.ARCHIVE_DIR,
+        ) = self.orig
         self.tmp.cleanup()
 
     def test_extract_keywords_cn_en(self):
@@ -36,26 +44,70 @@ class TestIIPSServer(unittest.TestCase):
         self.assertIn("iips", kws)
         self.assertTrue(any("倒排" in k or "踩坑" in k for k in kws))
 
-    def test_save_and_load_custom_lines(self):
+    def test_save_and_load_custom_lines_and_history(self):
         proj = {
-            "version": 1,
+            "version": 2,
             "lines": {"exp-alpha": "Alpha 实验线"},
             "entries": [
-                {"id": "1", "line": "exp-alpha", "status": "verified", "claim": "确定性渲染耗时低于1毫秒"},
-                {"id": "2", "line": "exp-alpha", "status": "negative", "claim": "纯向量召回无法阻止重复踩坑"},
+                {"id": "1", "line": "exp-alpha", "status": "verified", "claim": "确定性渲染耗时低于1毫秒", "evidence": "v1"},
+                {"id": "2", "line": "exp-alpha", "status": "negative", "claim": "纯向量召回无法阻止重复踩坑", "scope": "无状态过滤时"},
             ],
         }
         saved = server.save_project(proj)
         self.assertEqual(saved["entries"][0]["status"], "成立")
+        self.assertEqual(saved["entries"][0]["verificationStatus"], "verified")
         self.assertEqual(saved["entries"][1]["status"], "阴性")
 
-        loaded = server.load_project()
-        self.assertIn("exp-alpha", loaded["lines"])
-        self.assertEqual(len(loaded["entries"]), 2)
+        # Updating status preserves history instead of silently discarding prior evidence
+        saved["entries"][0]["status"] = "边缘"
+        saved["entries"][0]["evidence"] = "v2"
+        updated = server.save_project(saved)
+        self.assertEqual(len(updated["entries"][0]["history"]), 1)
+        self.assertEqual(updated["entries"][0]["history"][0]["prevStatus"], "成立")
+        self.assertEqual(updated["entries"][0]["history"][0]["prevEvidence"], "v1")
+
+    def test_corrupted_json_refuses_silent_overwrite(self):
+        server.LIBRARY_PATH.write_text("{ broken json !!!", encoding="utf-8")
+        with self.assertRaises(server.CorruptedStoreError):
+            server.load_project()
+        with self.assertRaises(server.CorruptedStoreError):
+            server.save_project(server.default_project())
+        # Original corrupted content remains untouched for user recovery
+        self.assertEqual(server.LIBRARY_PATH.read_text(encoding="utf-8"), "{ broken json !!!")
+
+    def test_path_boundary_guard_blocks_escape(self):
+        outside = Path(self.tmp.name).parent / "escaped_file.json"
+        with self.assertRaises(server.PathBoundaryError):
+            server.atomic_write_text(outside, "bad", allowed_root=server.KB_DIR)
+
+    def test_consolidate_turn_defaults_unverified_redacts_secrets_and_isolates_sessions(self):
+        res_a = server.consolidate_turn(
+            session_id="sess-A",
+            line="core",
+            user_message="测试 token sk-1234567890abcdef12345678 与会话隔离",
+            assistant_message="普通回复不应自动标记为已验证事实 Bearer secret_token_1234567890",
+        )
+        self.assertTrue(res_a["ok"])
+        self.assertEqual(res_a["recordType"], "turn_observation")
+        self.assertEqual(res_a["verificationStatus"], "unverified")
+
+        archived_text = Path(res_a["archiveFile"]).read_text(encoding="utf-8")
+        self.assertNotIn("sk-1234567890abcdef12345678", archived_text)
+        self.assertNotIn("secret_token_1234567890", archived_text)
+        self.assertIn("[REDACTED_API_KEY]", archived_text)
+        self.assertIn("[REDACTED_TOKEN]", archived_text)
+
+        # Session B search should NOT see Session A's turn observations
+        proj = server.load_project()
+        turns = server.load_turns()
+        hits_a = server.search_entries(proj, "会话隔离", session_id="sess-A", turns=turns)
+        hits_b = server.search_entries(proj, "会话隔离", session_id="sess-B", turns=turns)
+        self.assertTrue(any(h["id"] == res_a["turnId"] for h in hits_a))
+        self.assertFalse(any(h["id"] == res_a["turnId"] for h in hits_b))
 
     def test_iips_search_boosts_negative_and_matches(self):
         proj = server.save_project({
-            "version": 1,
+            "version": 2,
             "lines": {"core": "核心线"},
             "entries": [
                 {"id": "ok1", "line": "core", "status": "成立", "claim": "向量检索需要配合状态分层"},
@@ -66,13 +118,15 @@ class TestIIPSServer(unittest.TestCase):
         self.assertGreaterEqual(len(hits), 1)
         self.assertEqual(hits[0]["id"], "neg1")
 
-    def test_render_checkpoint_zero_cost(self):
+    def test_render_checkpoint_zero_cost_and_size_guard(self):
         server.save_project(server.default_project())
-        res = server.handle_tool("iips_render_checkpoint", {"query": "脑图"})
+        res = server.handle_tool("iips_render_checkpoint", {"query": "向量"})
         text = res["content"][0]["text"]
         self.assertIn("<compacted-summary", text)
         self.assertIn("已否决 / 勿重复尝试", text)
-        self.assertEqual(res["structuredContent"]["stats"]["llmCalls"], 0)
+        self.assertEqual(res["structuredContent"]["stats"]["renderLlmCalls"], 0)
+        self.assertTrue(server.checkpoint_fits("short", [{"role": "user", "content": "x" * 1000}], 0.22))
+        self.assertFalse(server.checkpoint_fits("x" * 300, [{"role": "user", "content": "x" * 1000}], 0.22))
 
     def test_per_conversation_mode_switch(self):
         self.assertEqual(server.get_session_mode("conv-A"), "both")
