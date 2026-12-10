@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "lines": {
+    "core": "主线 core：通用确定性检查点引擎",
+    "dsh": "主线 dsh：DeepSeek Harness 参考实现",
+    "antigravity": "主线 antigravity：Antigravity 原生记忆与技能部署",
+    "showcase": "主线 showcase：对外展示与传播"
+  },
+  "entries": [
+    {
+      "id": "dsh-ref",
+      "line": "dsh",
+      "status": "成立",
+      "claim": "UTA-33/dsh-compaction-checkpoint 验证了本地文件渲染替代 LLM 摘要可将耗时压到 10ms 以内并消除总结漂移",
+      "evidence": "已公开于 GitHub，支持 off / template / both 三模式与先归档后替换"
+    },
+    {
+      "id": "dsh-config-bug",
+      "line": "dsh",
+      "status": "边缘",
+      "claim": "原 DSH index.js 写回 checkpoint_sessions.json 时会覆盖自定义路径字段，回迁新核心时需改为合并写回",
+      "evidence": "已记录于 adapters/dsh/README.md"
+    },
+    {
+      "id": "core-extract",
+      "line": "core",
+      "status": "成立",
+      "claim": "已将 codec.js、renderer.js、archive.js 剥离为零依赖通用模块，支持任意自定义研究主线",
+      "evidence": "D:\\Documents\\compaction-checkpoint\\src\\core\\"
+    },
+    {
+      "id": "agy-deploy",
+      "line": "antigravity",
+      "status": "成立",
+      "claim": "已通过全局 Skill (~/.gemini/config/skills/compaction-checkpoint) 与项目规则 GEMINI.md 部署到 Antigravity",
+      "evidence": "支持跨会话接续记忆、台账维护与 /compact 前状态同步"
+    },
+    {
+      "id": "vector-only-neg",
+      "line": "core",
+      "status": "阴性",
+      "claim": "纯靠 LLM 递归摘要或无状态向量召回无法可靠阻止长对话中重复尝试已否决方案",
+      "evidence": "需由 library.json 显式阴性条目承担约束"
+    },
+    {
+      "id": "mcp-server",
+      "line": "core",
+      "status": "未验证",
+      "claim": "将 src/core 封装为通用 MCP Server（提供 checkpoint_read / checkpoint_update / archive_search）"
+    },
+    {
+      "id": "showcase-assets",
+      "line": "showcase",
+      "status": "未验证",
+      "claim": "制作交互式 HTML 对比演示页、英文 README_EN.md 与各平台推广文案"
+    }
+  ]
+}

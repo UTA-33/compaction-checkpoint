@@ -1,0 +1,820 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IIPS 脑图与个人知识库</title>
+  <style>
+    :root {
+      --bg: var(--color-background-primary, #0f172a);
+      --panel: var(--color-background-secondary, #111827);
+      --panel-2: var(--color-background-tertiary, #1e293b);
+      --border: var(--color-border-primary, #293548);
+      --text: var(--color-text-primary, #e2e8f0);
+      --muted: var(--color-text-secondary, #94a3b8);
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --neg: #ef4444;
+      --open: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font-size: 13px;
+    }
+    header {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; }
+    .brand h1 { margin: 0; font-size: 14.5px; }
+    .badge {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .btn {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary { background: var(--accent); color: #082f49; border-color: var(--accent); font-weight: 700; }
+    .tabs {
+      display: flex;
+      background: var(--bg);
+      padding: 2px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+    }
+    .tabs button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 4px 10px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .tabs button.active { background: var(--accent); color: #082f49; }
+
+    .metrics-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      padding: 8px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .m-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 10px;
+    }
+    .m-card .k { font-size: 11px; color: var(--muted); }
+    .m-card .v { font-size: 14px; font-weight: 700; margin-top: 1px; }
+    .m-card .s { font-size: 10.5px; color: var(--muted); margin-top: 1px; }
+
+    .main-split {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 230px 1fr 270px;
+      min-height: 0;
+    }
+    .narrow-only { display: none; }
+    @media (max-width: 920px) {
+      .narrow-only { display: inline-block; }
+      .metrics-strip { grid-template-columns: repeat(2, 1fr); padding: 6px 10px; gap: 6px; }
+      .m-card { padding: 5px 8px; }
+      .m-card .v { font-size: 13px; }
+      .main-split { display: flex; flex-direction: column; min-height: 0; }
+      .main-split > aside,
+      .main-split > .canvas-wrap,
+      .main-split > .right-pane {
+        display: none;
+        flex: 1;
+        min-height: 0;
+        border: none;
+      }
+      .main-split[data-mobile-tab="mindmap"] > .canvas-wrap,
+      .main-split[data-mobile-tab="checkpoint"] > .canvas-wrap { display: flex; }
+      .main-split[data-mobile-tab="progress"] > aside { display: flex; }
+      .main-split[data-mobile-tab="editor"] > .right-pane { display: flex; }
+    }
+    aside, .right-pane {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      padding: 10px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .right-pane { border-right: none; border-left: 1px solid var(--border); }
+    .sec-title {
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 700;
+      text-transform: uppercase;
+      margin-bottom: 5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .bar-track { height: 6px; background: var(--panel-2); border-radius: 999px; overflow: hidden; margin-top: 5px; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #22c55e); }
+    .line-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 9px;
+      margin-bottom: 5px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .line-card.active { border-color: var(--accent); }
+    .line-card .top { display: flex; justify-content: space-between; align-items: center; font-weight: 600; gap: 6px; }
+    .line-card .sub { font-size: 11px; color: var(--muted); margin-top: 2px; display: flex; justify-content: space-between; }
+    .line-items {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .line-entry {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 5px;
+      padding: 6px 8px;
+      font-size: 11.5px;
+      line-height: 1.4;
+      cursor: pointer;
+    }
+    .line-entry:hover { border-color: var(--accent); }
+    .line-entry .ev { font-size: 10.5px; color: var(--muted); margin-top: 2px; word-break: break-all; }
+    .line-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+
+    .chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+    .chip {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 2px;
+      text-align: center;
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+    .chip.active { border-color: var(--accent); }
+    .chip strong { display: block; font-size: 13px; }
+
+    .canvas-wrap {
+      position: relative;
+      background: var(--bg);
+      overflow: auto;
+      display: flex;
+      flex-direction: column;
+    }
+    .canvas-bar {
+      display: flex;
+      gap: 6px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    input, textarea, select {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      padding: 6px 8px;
+      font-size: 12px;
+      font-family: inherit;
+      width: 100%;
+    }
+    textarea { min-height: 54px; resize: vertical; }
+    svg#mindmap { width: 100%; min-height: 460px; flex: 1; display: block; cursor: grab; user-select: none; }
+    svg#mindmap.dragging { cursor: grabbing; }
+    .node-group { cursor: pointer; }
+    .node-selected rect { stroke: #38bdf8 !important; stroke-width: 2.5 !important; }
+    .node-match rect { stroke: #fde047 !important; stroke-width: 2.5 !important; }
+    .box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .row { display: flex; gap: 6px; }
+    pre.cp {
+      margin: 0;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px;
+      font-size: 11px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+    .hidden { display: none !important; }
+    .save-status { font-size: 11px; color: var(--ok); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>IIPS 脑图与个人知识库</h1>
+      <span class="badge">0 模型花销 · 本地实时落盘</span>
+      <span class="save-status" id="saveStatus"></span>
+    </div>
+    <div class="toolbar">
+      <div class="tabs" id="viewTabs">
+        <button data-view="mindmap" class="active">脑图</button>
+        <button data-view="progress" class="narrow-only">主线进度</button>
+        <button data-view="editor" class="narrow-only">编辑/新增</button>
+        <button data-view="checkpoint">检查点</button>
+      </div>
+      <button class="btn" id="refreshBtn">刷新</button>
+    </div>
+  </header>
+
+  <div class="metrics-strip" id="metricsStrip">
+    <div class="m-card"><div class="k">当前上下文占用</div><div class="v" id="mContext" style="color:var(--accent)">--</div><div class="s" id="mContextSub">检查点压缩 --</div></div>
+    <div class="m-card"><div class="k">对话轮次 / 模型步数</div><div class="v" id="mTurns">--</div><div class="s" id="mTurnsSub">会话 --</div></div>
+    <div class="m-card"><div class="k">缓存命中率 (Prompt Cache)</div><div class="v" id="mCache" style="color:var(--ok)">--%</div><div class="s" id="mCacheSub">最近一步 --%</div></div>
+    <div class="m-card"><div class="k">知识库进度 / 阴性防踩坑</div><div class="v" id="mProgress">--%</div><div class="s" id="mLatencySub">渲染 -- ms · 0花销</div></div>
+  </div>
+
+  <div class="main-split" id="mainSplit" data-mobile-tab="mindmap">
+    <aside>
+      <div>
+        <div class="sec-title">状态筛选</div>
+        <div class="chips" id="statusChips"></div>
+      </div>
+      <div>
+        <div class="sec-title">
+          <span>研究主线 (L1)</span>
+          <button class="btn" id="resetFilterBtn" style="padding:2px 6px;font-size:10.5px;">全部</button>
+        </div>
+        <div id="lineList"></div>
+      </div>
+      <div>
+        <div class="sec-title">新增主线</div>
+        <div class="box">
+          <input id="newLineKey" placeholder="主线代号 (如 exp2)" />
+          <input id="newLineName" placeholder="主线名称" />
+          <button class="btn" id="addLineBtn">+ 添加主线</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="canvas-wrap">
+      <div class="canvas-bar">
+        <input id="searchInput" style="max-width:190px;" placeholder="IIPS 关键词高亮检索..." />
+        <button class="btn" id="expandAllBtn">全部展开</button>
+        <button class="btn" id="collapseAllBtn">全部折叠</button>
+        <button class="btn" id="zoomIn">+</button>
+        <button class="btn" id="zoomOut">-</button>
+        <button class="btn" id="zoomReset">重置</button>
+        <span id="zoomLabel" style="font-size:11.5px;color:var(--accent);font-weight:700;">100%</span>
+        <span id="matchHint" style="font-size:11.5px;color:var(--muted);"></span>
+      </div>
+      <svg id="mindmap"></svg>
+      <div id="checkpointView" class="hidden" style="padding:12px;">
+        <div class="sec-title">确定性 IIPS 检查点输出（同步保存至 D:\Documents\AI-Workspace\knowledge-base\library.json）</div>
+        <pre class="cp" id="fullCpOut"></pre>
+      </div>
+    </main>
+
+    <section class="right-pane">
+      <div>
+        <div class="sec-title">选中节点编辑</div>
+        <div class="box" id="editorBox">
+          <div style="font-size:12px;color:var(--muted);">点击脑图中的任意 L2 节点即可修改状态、内容或删除（实时落盘保存）。</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-title">新增知识 / 进展</div>
+        <div class="box">
+          <div class="row">
+            <select id="addLineSelect"></select>
+            <select id="addStatusSelect">
+              <option value="成立">成立</option>
+              <option value="边缘">边缘</option>
+              <option value="阴性">阴性</option>
+              <option value="未验证" selected>未验证</option>
+            </select>
+          </div>
+          <input id="addClaimInput" placeholder="输入结论、进度或踩坑教训..." />
+          <textarea id="addEvidenceInput" placeholder="可选：证据或文件路径"></textarea>
+          <button class="btn primary" id="addEntryBtn">+ 保存到知识库</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const STATUS_COLORS = { '成立': '#22c55e', '边缘': '#f59e0b', '阴性': '#ef4444', '未验证': '#a855f7' };
+    let payload = null;
+    let activeStatus = null;
+    let activeLine = null;
+    let selectedId = null;
+    let expandedLines = new Set(); // 点击主线展开/折叠
+    let zoom = 1;
+    let panX = 0;
+    let panY = 0;
+    let isDragging = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+
+    // Minimal SEP-1865 MCP Apps JSON-RPC over postMessage bridge
+    let rpcId = 1;
+    const pending = new Map();
+    let inHost = false;
+
+    function postRpc(msg) {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(msg, '*');
+      }
+    }
+
+    function sendRequest(method, params) {
+      return new Promise((resolve, reject) => {
+        const id = rpcId++;
+        pending.set(id, { resolve, reject });
+        postRpc({ jsonrpc: '2.0', id, method, params });
+        setTimeout(() => {
+          if (pending.has(id)) {
+            pending.delete(id);
+            reject(new Error('RPC timeout: ' + method));
+          }
+        }, 8000);
+      });
+    }
+
+    function applyHostStyles(ctx) {
+      if (!ctx) return;
+      const vars = ctx.styles && ctx.styles.variables;
+      if (vars && typeof vars === 'object') {
+        Object.entries(vars).forEach(([k, v]) => {
+          if (k.startsWith('--')) document.documentElement.style.setProperty(k, v);
+        });
+      }
+    }
+
+    window.addEventListener('message', (event) => {
+      const msg = event.data;
+      if (!msg || msg.jsonrpc !== '2.0') return;
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || 'RPC error'));
+        else resolve(msg.result);
+        return;
+      }
+      if (msg.method === 'ui/notifications/tool-result') {
+        const sc = msg.params && msg.params.structuredContent;
+        if (sc && sc.project) {
+          payload = sc;
+          renderAll();
+        }
+      } else if (msg.method === 'ui/notifications/host-context-changed') {
+        applyHostStyles(msg.params);
+      }
+    });
+
+    async function callServerTool(name, args) {
+      if (!inHost) return null;
+      const res = await sendRequest('tools/call', { name, arguments: args || {} });
+      return res && res.structuredContent ? res.structuredContent : res;
+    }
+
+    async function persistProject() {
+      if (!payload) return;
+      const statusEl = document.getElementById('saveStatus');
+      if (inHost) {
+        statusEl.textContent = '保存中...';
+        try {
+          const updated = await callServerTool('app_save_project', { project: payload.project });
+          if (updated && updated.project) payload = updated;
+          statusEl.textContent = '已同步到 library.json';
+          setTimeout(() => { statusEl.textContent = ''; }, 2000);
+        } catch (e) {
+          statusEl.textContent = '保存失败';
+        }
+      }
+      renderAll();
+    }
+
+    function esc(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+    function trunc(s, n) { const t = String(s || ''); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
+
+    function fmtTok(n) {
+      const num = Number(n || 0);
+      if (num >= 1000) return `${(num / 1000).toFixed(1)}K tok`;
+      return `${num} tok`;
+    }
+
+    function renderMetrics() {
+      if (!payload || !payload.stats) return;
+      const st = payload.stats;
+      const tel = payload.telemetry || {};
+      if (tel.available) {
+        document.getElementById('mContext').textContent = fmtTok(tel.latestContextTokens);
+        document.getElementById('mContextSub').textContent = `IIPS 检查点 ~${st.estCheckpointTokens} tok (省 ${st.estSavedPctVsContext}%)`;
+        document.getElementById('mTurns').textContent = `${tel.userTurns} 轮 / ${tel.modelSteps} 步`;
+        document.getElementById('mTurnsSub').textContent = `会话 ${tel.conversationId} · 输出 ${fmtTok(tel.totalOutputTokens)}`;
+        document.getElementById('mCache').textContent = `${tel.sessionCacheHitPct}%`;
+        document.getElementById('mCacheSub').textContent = `最近一步 ${tel.latestCacheHitPct}% · 命中 ${fmtTok(tel.totalCacheReadTokens)}`;
+      } else {
+        document.getElementById('mContext').textContent = `~${st.estCheckpointTokens} tok`;
+        document.getElementById('mContextSub').textContent = '未检测到本地会话日志';
+        document.getElementById('mTurns').textContent = '--';
+        document.getElementById('mTurnsSub').textContent = '等待会话记录';
+        document.getElementById('mCache').textContent = '--%';
+        document.getElementById('mCacheSub').textContent = '0 模型花销';
+      }
+      document.getElementById('mProgress').textContent = `${st.progressPct}% · 阴性 ${st.counts['阴性'] || 0}`;
+      document.getElementById('mLatencySub').textContent = `本地渲染 ${st.renderMs} ms · 0 模型花销`;
+      document.getElementById('fullCpOut').textContent = payload.checkpointText || '';
+    }
+
+    function renderSidebar() {
+      if (!payload) return;
+      const proj = payload.project;
+      const counts = { 成立: 0, 边缘: 0, 阴性: 0, 未验证: 0 };
+      proj.entries.forEach(e => { counts[e.status] = (counts[e.status] || 0) + 1; });
+
+      document.getElementById('statusChips').innerHTML = ['成立', '边缘', '阴性', '未验证'].map(st => `
+        <div class="chip ${activeStatus === st ? 'active' : ''}" onclick="window.__toggleStatus('${st}')">
+          <span>${st}</span>
+          <strong style="color:${STATUS_COLORS[st]}">${counts[st]}</strong>
+        </div>
+      `).join('');
+
+      document.getElementById('lineList').innerHTML = Object.entries(proj.lines).map(([k, label]) => {
+        const allItems = proj.entries.filter(e => e.line === k);
+        const visibleItems = activeStatus ? allItems.filter(e => e.status === activeStatus) : allItems;
+        const done = allItems.filter(e => e.status === '成立').length;
+        const valid = allItems.filter(e => e.status !== '阴性').length;
+        const pct = valid ? Math.round((done / valid) * 100) : 0;
+        const isOpen = expandedLines.has(k);
+        const itemsHtml = isOpen
+          ? `<div class="line-items" onclick="event.stopPropagation()">
+              ${visibleItems.length
+                ? visibleItems.map(item => {
+                    const col = STATUS_COLORS[item.status] || '#94a3b8';
+                    return `<div class="line-entry" style="border-left-color:${col}" onclick="window.__select('${esc(item.id)}')">
+                      <div><strong style="color:${col};margin-right:5px;">[${esc(item.status)}]</strong>${esc(item.claim)}</div>
+                      ${item.evidence ? `<div class="ev">${esc(item.evidence)}</div>` : ''}
+                    </div>`;
+                  }).join('')
+                : `<div style="font-size:11px;color:var(--muted);">当前筛选下暂无条目</div>`
+              }
+              <div class="line-actions">
+                <button class="btn" style="padding:2px 7px;font-size:10.5px;" onclick="window.__focusLineInMap('${esc(k)}')">在脑图中查看 →</button>
+              </div>
+            </div>`
+          : '';
+        return `<div class="line-card ${isOpen ? 'active' : ''}" onclick="window.__toggleSidebarLine('${esc(k)}')">
+          <div class="top">
+            <span>${isOpen ? '▾' : '▸'} ${esc(trunc(label, 16))}</span>
+            <span style="color:var(--ok)">${pct}%</span>
+          </div>
+          <div class="sub">
+            <span>成立 ${done} / 待办 ${valid - done} / 阴性 ${allItems.length - valid}</span>
+            <span style="color:${isOpen ? 'var(--accent)' : 'var(--muted)'}">${isOpen ? '收起' : `展开 (${visibleItems.length})`}</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+          ${itemsHtml}
+        </div>`;
+      }).join('');
+
+      const sel = document.getElementById('addLineSelect');
+      const prev = sel.value;
+      sel.innerHTML = Object.entries(proj.lines).map(([k, v]) => `<option value="${esc(k)}">${esc(k)}</option>`).join('');
+      if (prev && proj.lines[prev]) sel.value = prev;
+    }
+
+    function applyTransform() {
+      const vp = document.getElementById('viewportGroup');
+      if (vp) vp.setAttribute('transform', `translate(${panX.toFixed(1)}, ${panY.toFixed(1)}) scale(${zoom.toFixed(3)})`);
+      const zl = document.getElementById('zoomLabel');
+      if (zl) zl.textContent = `${Math.round(zoom * 100)}%`;
+    }
+
+    function renderMindMap() {
+      if (!payload) return;
+      const proj = payload.project;
+      const svg = document.getElementById('mindmap');
+      const qTokens = document.getElementById('searchInput').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+      const lineKeys = Object.keys(proj.lines).filter(k => !activeLine || activeLine === k);
+      const entries = proj.entries.filter(e => (!activeLine || e.line === activeLine) && (!activeStatus || e.status === activeStatus));
+      const byLine = {};
+      lineKeys.forEach(k => byLine[k] = []);
+      entries.forEach(e => { (byLine[e.line] = byLine[e.line] || []).push(e); });
+
+      const leafGap = 48, groupGap = 24;
+      let y = 36;
+      const branches = [];
+      lineKeys.forEach(k => {
+        const list = byLine[k] || [];
+        const hasSearchMatch = qTokens.length > 0 && list.some(item => {
+          const hay = `${item.claim} ${item.evidence || ''} ${item.line} ${item.status}`.toLowerCase();
+          return qTokens.some(t => hay.includes(t));
+        });
+        const isExpanded = expandedLines.has(k) || hasSearchMatch || activeLine === k;
+        const visibleCount = isExpanded ? Math.max(1, list.length) : 1;
+        const h = visibleCount * leafGap;
+        branches.push({ k, label: proj.lines[k] || k, list, isExpanded, startY: y, midY: y + h / 2 });
+        y += h + groupGap;
+      });
+
+      const totalH = Math.max(460, y + 40);
+      const totalW = 920;
+      const rootX = 24, rootY = totalH / 2 - 28;
+      const l1X = 235, l2X = 485;
+
+      const paths = [];
+      const nodes = [];
+      let matches = 0;
+
+      nodes.push(`
+        <g class="node-group">
+          <rect x="${rootX}" y="${rootY}" width="165" height="56" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>
+          <text x="${rootX + 12}" y="${rootY + 22}" fill="#38bdf8" font-size="11" font-weight="700">L0 个人知识库</text>
+          <text x="${rootX + 12}" y="${rootY + 42}" fill="#f8fafc" font-size="13" font-weight="700">进度 ${payload.stats.progressPct}% · ${proj.entries.length} 条</text>
+        </g>
+      `);
+
+      branches.forEach(b => {
+        const bY = b.midY - 20;
+        const strokeCol = b.isExpanded ? '#38bdf8' : '#475569';
+        const arrowIcon = b.isExpanded ? '▾ 收起' : `▸ 展开 (${b.list.length})`;
+        paths.push(`<path d="M ${rootX + 165} ${rootY + 28} C ${rootX + 205} ${rootY + 28}, ${l1X - 40} ${bY + 20}, ${l1X} ${bY + 20}" fill="none" stroke="${b.isExpanded ? '#38bdf8' : '#334155'}" stroke-width="1.8"/>`);
+        nodes.push(`
+          <g class="node-group" onclick="window.__toggleExpand('${esc(b.k)}')">
+            <rect x="${l1X}" y="${bY}" width="205" height="42" rx="8" fill="#111827" stroke="${strokeCol}" stroke-width="${b.isExpanded ? 2 : 1.5}"/>
+            <text x="${l1X + 10}" y="${bY + 17}" fill="#e2e8f0" font-size="12" font-weight="700">${esc(trunc(b.label, 14))}</text>
+            <text x="${l1X + 10}" y="${bY + 33}" fill="#94a3b8" font-size="10.5">L1/${esc(b.k)}</text>
+            <text x="${l1X + 195}" y="${bY + 33}" text-anchor="end" fill="${b.isExpanded ? '#38bdf8' : '#94a3b8'}" font-size="10.5" font-weight="700">${arrowIcon}</text>
+          </g>
+        `);
+
+        if (b.isExpanded) {
+          b.list.forEach((item, idx) => {
+            const iy = b.startY + idx * leafGap;
+            const color = STATUS_COLORS[item.status] || '#94a3b8';
+            const hay = `${item.claim} ${item.evidence || ''} ${item.line} ${item.status}`.toLowerCase();
+            const isMatch = qTokens.length > 0 && qTokens.some(t => hay.includes(t));
+            if (isMatch) matches += 1;
+            const isSel = selectedId === item.id;
+            paths.push(`<path d="M ${l1X + 205} ${bY + 21} C ${l1X + 235} ${bY + 21}, ${l2X - 30} ${iy + 18}, ${l2X} ${iy + 18}" fill="none" stroke="${isMatch ? '#fde047' : color}" stroke-opacity="${isMatch ? 1 : 0.6}" stroke-width="${isMatch ? 2.2 : 1.5}"/>`);
+            nodes.push(`
+              <g class="node-group ${isSel ? 'node-selected' : ''} ${isMatch ? 'node-match' : ''}" onclick="window.__select('${esc(item.id)}')">
+                <rect x="${l2X}" y="${iy}" width="390" height="36" rx="7" fill="#0f172a" stroke="${color}" stroke-width="1.5"/>
+                <rect x="${l2X + 7}" y="${iy + 8}" width="44" height="20" rx="4" fill="${color}" fill-opacity="0.2"/>
+                <text x="${l2X + 29}" y="${iy + 22}" text-anchor="middle" fill="${color}" font-size="10.5" font-weight="700">${esc(item.status)}</text>
+                <text x="${l2X + 58}" y="${iy + 22}" fill="#e2e8f0" font-size="11.5">${esc(trunc(item.claim, 28))}</text>
+              </g>
+            `);
+          });
+        }
+      });
+
+      svg.setAttribute('viewBox', `0 0 ${totalW} ${totalH}`);
+      svg.innerHTML = `<g id="viewportGroup">${paths.join('')}${nodes.join('')}</g>`;
+      applyTransform();
+      document.getElementById('matchHint').textContent = qTokens.length
+        ? `命中 ${matches} 项`
+        : `点击主线展开/收起 · 滚轮缩放 · 拖拽平移`;
+    }
+
+    function renderEditor() {
+      const box = document.getElementById('editorBox');
+      const entry = payload && payload.project.entries.find(e => e.id === selectedId);
+      if (!entry) {
+        box.innerHTML = `<div style="font-size:12px;color:var(--muted);">点击脑图中的任意 L2 节点即可修改状态、内容或删除（实时落盘保存）。</div>`;
+        return;
+      }
+      box.innerHTML = `
+        <div style="font-size:11px;color:var(--muted);">ID: ${esc(entry.id)} · 主线 ${esc(entry.line)}</div>
+        <select id="editStatus">${['成立','边缘','阴性','未验证'].map(s => `<option value="${s}" ${entry.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+        <input id="editClaim" value="${esc(entry.claim)}" />
+        <textarea id="editEvidence">${esc(entry.evidence || '')}</textarea>
+        <div class="row">
+          <button class="btn primary" style="flex:1" onclick="window.__saveEdit()">保存</button>
+          <button class="btn" style="color:#f87171" onclick="window.__delEdit()">删除</button>
+        </div>
+      `;
+    }
+
+    function renderAll() {
+      renderMetrics();
+      renderSidebar();
+      renderMindMap();
+      renderEditor();
+    }
+
+    window.__toggleStatus = (s) => { activeStatus = activeStatus === s ? null : s; renderAll(); };
+    window.__toggleLine = (k) => {
+      activeLine = activeLine === k ? null : k;
+      if (activeLine) expandedLines.add(activeLine);
+      renderAll();
+    };
+    window.__toggleExpand = (k) => {
+      if (expandedLines.has(k)) expandedLines.delete(k);
+      else expandedLines.add(k);
+      renderSidebar();
+      renderMindMap();
+    };
+    window.__toggleSidebarLine = (k) => {
+      if (expandedLines.has(k)) expandedLines.delete(k);
+      else expandedLines.add(k);
+      renderSidebar();
+      renderMindMap();
+    };
+    window.__focusLineInMap = (k) => {
+      expandedLines.add(k);
+      activeLine = k;
+      renderAll();
+      if (window.innerWidth <= 920) switchView('mindmap');
+    };
+    window.__select = (id) => {
+      selectedId = id;
+      renderAll();
+      if (window.innerWidth <= 920) {
+        switchView('editor');
+      }
+    };
+    window.__saveEdit = () => {
+      const e = payload.project.entries.find(x => x.id === selectedId);
+      if (!e) return;
+      e.status = document.getElementById('editStatus').value;
+      e.claim = document.getElementById('editClaim').value.trim() || e.claim;
+      e.evidence = document.getElementById('editEvidence').value.trim();
+      persistProject();
+    };
+    window.__delEdit = () => {
+      payload.project.entries = payload.project.entries.filter(x => x.id !== selectedId);
+      selectedId = null;
+      persistProject();
+    };
+
+    document.getElementById('resetFilterBtn').addEventListener('click', () => {
+      activeStatus = null; activeLine = null; document.getElementById('searchInput').value = ''; renderAll();
+    });
+    document.getElementById('addLineBtn').addEventListener('click', () => {
+      const k = document.getElementById('newLineKey').value.trim();
+      const n = document.getElementById('newLineName').value.trim();
+      if (!k || !payload) return;
+      payload.project.lines[k] = n || k;
+      document.getElementById('newLineKey').value = '';
+      document.getElementById('newLineName').value = '';
+      persistProject();
+    });
+    document.getElementById('addEntryBtn').addEventListener('click', () => {
+      const claim = document.getElementById('addClaimInput').value.trim();
+      if (!claim || !payload) return;
+      const line = document.getElementById('addLineSelect').value;
+      const status = document.getElementById('addStatusSelect').value;
+      const evidence = document.getElementById('addEvidenceInput').value.trim();
+      const id = 'e-' + Date.now().toString(36);
+      payload.project.entries.push({ id, line, status, claim, evidence });
+      selectedId = id;
+      document.getElementById('addClaimInput').value = '';
+      document.getElementById('addEvidenceInput').value = '';
+      persistProject();
+    });
+    document.getElementById('searchInput').addEventListener('input', renderMindMap);
+    document.getElementById('expandAllBtn').addEventListener('click', () => {
+      if (!payload) return;
+      Object.keys(payload.project.lines).forEach(k => expandedLines.add(k));
+      renderMindMap();
+    });
+    document.getElementById('collapseAllBtn').addEventListener('click', () => {
+      expandedLines.clear();
+      activeLine = null;
+      renderAll();
+    });
+    document.getElementById('zoomIn').addEventListener('click', () => { zoom = Math.min(2.6, zoom + 0.15); applyTransform(); });
+    document.getElementById('zoomOut').addEventListener('click', () => { zoom = Math.max(0.4, zoom - 0.15); applyTransform(); });
+    document.getElementById('zoomReset').addEventListener('click', () => { zoom = 1; panX = 0; panY = 0; applyTransform(); });
+
+    const svgEl = document.getElementById('mindmap');
+    svgEl.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const rect = svgEl.getBoundingClientRect();
+      const vb = svgEl.viewBox.baseVal;
+      if (!vb || !vb.width || !rect.width) return;
+      const mx = ((e.clientX - rect.left) / rect.width) * vb.width;
+      const my = ((e.clientY - rect.top) / rect.height) * vb.height;
+      const prevZoom = zoom;
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      zoom = Math.max(0.4, Math.min(2.6, zoom * factor));
+      panX = mx - ((mx - panX) / prevZoom) * zoom;
+      panY = my - ((my - panY) / prevZoom) * zoom;
+      applyTransform();
+    }, { passive: false });
+
+    svgEl.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.node-group')) return;
+      isDragging = true;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      svgEl.classList.add('dragging');
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging) return;
+      const rect = svgEl.getBoundingClientRect();
+      const vb = svgEl.viewBox.baseVal;
+      if (!vb || !vb.width || !rect.width) return;
+      const scaleX = vb.width / rect.width;
+      const scaleY = vb.height / rect.height;
+      panX += (e.clientX - dragStartX) * scaleX;
+      panY += (e.clientY - dragStartY) * scaleY;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      applyTransform();
+    });
+    window.addEventListener('mouseup', () => {
+      if (!isDragging) return;
+      isDragging = false;
+      svgEl.classList.remove('dragging');
+    });
+    function switchView(view) {
+      document.querySelectorAll('#viewTabs button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+      const split = document.getElementById('mainSplit');
+      if (split) split.setAttribute('data-mobile-tab', view);
+      const isCp = view === 'checkpoint';
+      document.getElementById('mindmap').classList.toggle('hidden', isCp);
+      document.getElementById('checkpointView').classList.toggle('hidden', !isCp);
+    }
+    document.getElementById('viewTabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      switchView(btn.dataset.view);
+    });
+    document.getElementById('refreshBtn').addEventListener('click', async () => {
+      const fresh = await callServerTool('app_load_state', {});
+      if (fresh && fresh.project) { payload = fresh; renderAll(); }
+    });
+
+    (async function boot() {
+      if (window.parent && window.parent !== window) {
+        try {
+          const initRes = await sendRequest('ui/initialize', {
+            appInfo: { name: 'compaction-checkpoint-mindmap', version: '0.5.0' },
+            appCapabilities: {},
+            protocolVersion: '2026-01-26',
+          });
+          inHost = true;
+          if (initRes && initRes.hostContext) applyHostStyles(initRes.hostContext);
+          postRpc({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
+          if (!payload) {
+            const loaded = await callServerTool('app_load_state', {});
+            if (loaded && loaded.project) { payload = loaded; renderAll(); }
+          }
+        } catch (err) {
+          console.error('MCP App init failed', err);
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+---
+description: Compaction Checkpoint (IIPS) externalized memory, epistemic ledger, and zero-LLM-cost checkpoint protocol for Cursor.
+alwaysApply: true
+---
+
+# Compaction Checkpoint (IIPS) Protocol
+
+1. **Single Source of Truth**: Before starting or resuming multi-step research/engineering tasks, read `library.json` and `notes/接续笔记.md` (or call the `compaction-checkpoint` MCP tool `iips_render_checkpoint` / `iips_search`).
+2. **Epistemic Status Layering**: Classify findings explicitly as `成立` (verified), `边缘` (borderline), `阴性` (disproved — do NOT repeat), or `未验证` (pending).
+3. **Per-Turn Consolidation**: After finishing an experiment or milestone, update `library.json` and `notes/接续笔记.md` so context compaction never loses hard numbers or negative lessons.
+4. **0-Cost Principle**: Never invoke extra LLM calls to evaluate checkpoint efficiency; rely on deterministic local rendering.

@@ -1,0 +1,33 @@
+{
+  "name": "compaction-checkpoint",
+  "version": "0.5.0",
+  "description": "Platform-agnostic IIPS deterministic externalized state checkpoints for long-running AI agent sessions.",
+  "type": "module",
+  "main": "./src/core/renderer.js",
+  "bin": {
+    "compaction-checkpoint": "./src/cli.js",
+    "compaction-checkpoint-mcp": "./src/mcp/server.js"
+  },
+  "exports": {
+    ".": "./src/core/renderer.js",
+    "./codec": "./src/core/codec.js",
+    "./iips": "./src/core/iips.js",
+    "./consolidator": "./src/core/consolidator.js",
+    "./archive": "./src/core/archive.js"
+  },
+  "scripts": {
+    "test": "node --test tests/run-tests.mjs",
+    "demo": "node examples/demo.mjs",
+    "mcp": "node src/mcp/server.js"
+  },
+  "keywords": [
+    "llm",
+    "agent",
+    "compaction",
+    "checkpoint",
+    "context-engineering",
+    "inverted-index",
+    "mcp"
+  ],
+  "license": "MIT"
+}
