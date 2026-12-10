@@ -1,10 +1,24 @@
 #!/usr/bin/env python3
 """
-Zero-Dependency Python MCP App Server for Compaction Checkpoint (IIPS)
-Serves:
-  - Sidebar (`global`) & Side-Pane (`aux_pane`) interactive Mind-Map + Personal KB UI
-  - IIPS keyword search, deterministic checkpoint rendering, and 0-cost local efficiency stats
-  - Eager disk persistence to D:\\Documents\\AI-Workspace\\knowledge-base\\library.json
+Canonical Zero-Dependency Python Backend & MCP App Server for Compaction Checkpoint (IIPS)
+
+Design Principles (v0.5.1+):
+  1. Provenance vs. Verification Separation:
+     - `recordType`: "fact" | "turn_observation" | "tool_result"
+     - `verificationStatus` (mapped to CN status):
+         "verified" ("成立") | "partial" ("边缘") | "rejected" ("阴性") | "unverified" ("未验证")
+     - Ordinary conversation turns default to `unverified` and are NEVER auto-promoted to `verified`.
+  2. Fail-Closed Persistence & Data Safety:
+     - Corrupted JSON raises `CorruptedStoreError` instead of silently returning defaults (prevents overwriting history).
+     - All disk writes use temporary file + flush/fsync + `os.replace()` for atomic replacement.
+     - Path containment guard blocks writes outside `KB_DIR`.
+     - Common secrets/tokens are redacted before writing L3 JSONL archives.
+  3. Full Feature Parity in One Canonical Backend:
+     - L3 JSONL fail-closed archiving (`archive_messages`)
+     - Per-turn consolidation (`consolidate_turn`) with session isolation
+     - 22% size guard (`checkpoint_fits`)
+     - IIPS keyword extraction + IDF + epistemic-status-weighted retrieval (`search_entries`)
+     - Live local transcript telemetry (0 LLM calls) + per-conversation mode switch
 """
 
 import json
@@ -16,7 +30,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-# Force UTF-8 stdio on Windows
 if hasattr(sys.stdin, "reconfigure"):
     sys.stdin.reconfigure(encoding="utf-8")
 if hasattr(sys.stdout, "reconfigure"):
@@ -30,6 +43,8 @@ BRAIN_DIR = Path(os.environ.get("ANTIGRAVITY_BRAIN_DIR", str(Path.home() / ".gem
 LIBRARY_PATH = KB_DIR / "library.json"
 NOTES_PATH = KB_DIR / "notes" / "接续笔记.md"
 MODES_PATH = KB_DIR / "session_modes.json"
+TURNS_PATH = KB_DIR / ".checkpoints" / "turns.json"
+ARCHIVE_DIR = KB_DIR / "archive" / "checkpoints"
 VALID_MODES = ("off", "template", "both")
 
 STOP_WORDS = {
@@ -42,7 +57,79 @@ STATUS_MAP = {
     "阴性": "阴性", "negative": "阴性", "rejected": "阴性", "failed": "阴性",
     "未验证": "未验证", "unverified": "未验证", "pending": "未验证", "open": "未验证",
 }
+CN_TO_EN_STATUS = {
+    "成立": "verified",
+    "边缘": "partial",
+    "阴性": "rejected",
+    "未验证": "unverified",
+}
 STATUS_BOOST = {"阴性": 1.35, "成立": 1.2, "边缘": 1.15, "未验证": 1.0}
+
+SECRET_PATTERNS = [
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "[REDACTED_GH_TOKEN]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"), "[REDACTED_GOOGLE_KEY]"),
+    (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._-]{16,}"), r"\1[REDACTED_TOKEN]"),
+]
+
+
+class CorruptedStoreError(RuntimeError):
+    """Raised when an existing local JSON store cannot be parsed; refuses silent overwrite."""
+
+
+class PathBoundaryError(ValueError):
+    """Raised when a requested path escapes the configured root boundary."""
+
+
+def redact_secrets(text: str) -> str:
+    out = str(text or "")
+    for pat, repl in SECRET_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+
+def ensure_within_root(target: Path, root: Path) -> Path:
+    resolved_root = root.resolve()
+    resolved_target = target.resolve()
+    try:
+        resolved_target.relative_to(resolved_root)
+    except ValueError as exc:
+        raise PathBoundaryError(f"Path '{resolved_target}' escapes allowed root '{resolved_root}'") from exc
+    return resolved_target
+
+
+def atomic_write_text(file_path: Path, content: str, allowed_root: Path | None = None) -> None:
+    if allowed_root is not None:
+        ensure_within_root(file_path, allowed_root)
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = file_path.with_name(f"{file_path.name}.tmp.{os.getpid()}.{time.time_ns()}")
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, file_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def atomic_write_json(file_path: Path, data: object, allowed_root: Path | None = None) -> None:
+    atomic_write_text(file_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", allowed_root=allowed_root)
+
+
+def read_json_strict(file_path: Path, missing_factory):
+    if not file_path.exists():
+        return missing_factory()
+    try:
+        return json.loads(file_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise CorruptedStoreError(
+            f"Refusing to overwrite corrupted JSON file '{file_path}': {exc}"
+        ) from exc
 
 
 def norm_status(raw: str) -> str:
@@ -52,45 +139,78 @@ def norm_status(raw: str) -> str:
     return STATUS_MAP.get(s.lower(), STATUS_MAP.get(s, "未验证"))
 
 
+def norm_key(raw: str) -> str:
+    return re.sub(r"\s+", " ", str(raw or "").strip().lower())
+
+
 def default_project() -> dict:
+    now_iso = datetime.now(timezone.utc).isoformat()
     return {
-        "version": 1,
+        "version": 2,
         "lines": {
             "core": "主线 core：通用 IIPS 检查点引擎",
-            "dsh": "主线 dsh：DeepSeek Harness 参考实现",
             "antigravity": "主线 antigravity：Antigravity 侧边栏插件与脑图",
-            "showcase": "主线 showcase：对外展示与传播",
+            "showcase": "主线 showcase：证据建设与对外发布",
         },
         "entries": [
             {
                 "id": "core-iips",
                 "line": "core",
+                "recordType": "fact",
                 "status": "成立",
-                "claim": "完成 L0-L3 分级目录、关键词倒排索引与每轮巩固引擎",
-                "evidence": "src/core/iips.js & consolidator.js",
+                "verificationStatus": "verified",
+                "provenance": "human_review",
+                "claim": "Python 正式核心已完成原子写入、损坏拒覆盖、L3 归档与 IIPS 倒排检索",
+                "evidence": "src/mcp_app/server.py & tests/test_server.py",
+                "scope": "本地单机工作区场景",
+                "updatedAt": now_iso,
+                "history": [],
             },
             {
                 "id": "vector-neg",
                 "line": "core",
+                "recordType": "fact",
                 "status": "阴性",
-                "claim": "纯递归 LLM 摘要或无状态向量召回无法防止重复踩坑",
-                "evidence": "需由显式阴性台账强约束",
-            },
-            {
-                "id": "agy-sidebar",
-                "line": "antigravity",
-                "status": "成立",
-                "claim": "通过 Antigravity MCP App 将脑图与知识库嵌入侧边栏与辅助面板",
-                "evidence": "src/mcp_app/server.py",
-            },
-            {
-                "id": "line-chat-link",
-                "line": "antigravity",
-                "status": "未验证",
-                "claim": "第二期：主线与对话联动（新开对话 / 原对话继续 / 面板内拖拽投喂）",
-                "evidence": "待二期开发",
+                "verificationStatus": "rejected",
+                "provenance": "human_review",
+                "claim": "无状态纯向量召回无法可靠阻止模型重复尝试已否决方案",
+                "evidence": "未区分 verified/rejected 状态时易召回历史废案",
+                "scope": "缺乏显式状态过滤的长程研究对话",
+                "updatedAt": now_iso,
+                "history": [],
             },
         ],
+    }
+
+
+def normalize_entry(raw: dict, idx: int, now_iso: str) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    claim = str(raw.get("claim", "")).strip()
+    if not claim:
+        return None
+    record_type = str(raw.get("recordType") or "fact").strip()
+    if record_type not in ("fact", "turn_observation", "tool_result"):
+        record_type = "fact"
+    # Guardrail: ordinary turn observations are NEVER auto-promoted to verified
+    raw_status = raw.get("status") or raw.get("verificationStatus") or "未验证"
+    status = norm_status(raw_status)
+    if record_type == "turn_observation" and raw.get("provenance") != "human_review" and status == "成立":
+        status = "未验证"
+    provenance = str(raw.get("provenance") or ("user" if record_type == "fact" else "assistant")).strip()
+    history = raw.get("history") if isinstance(raw.get("history"), list) else []
+    return {
+        "id": str(raw.get("id") or f"e-{idx + 1}"),
+        "line": str(raw.get("line") or "default").strip() or "default",
+        "recordType": record_type,
+        "status": status,
+        "verificationStatus": CN_TO_EN_STATUS[status],
+        "provenance": provenance,
+        "claim": claim,
+        "evidence": str(raw.get("evidence", "")).strip(),
+        "scope": str(raw.get("scope", "")).strip(),
+        "updatedAt": str(raw.get("updatedAt") or now_iso),
+        "history": history,
     }
 
 
@@ -98,57 +218,105 @@ def load_project() -> dict:
     if not LIBRARY_PATH.exists():
         KB_DIR.mkdir(parents=True, exist_ok=True)
         proj = default_project()
-        LIBRARY_PATH.write_text(json.dumps(proj, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_json(LIBRARY_PATH, proj, allowed_root=KB_DIR)
         return proj
-    try:
-        data = json.loads(LIBRARY_PATH.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return default_project()
-        lines = data.get("lines") if isinstance(data.get("lines"), dict) else {}
-        entries = data.get("entries") if isinstance(data.get("entries"), list) else []
-        cleaned_entries = []
-        for idx, e in enumerate(entries):
-            if not isinstance(e, dict) or not e.get("claim"):
-                continue
-            line = str(e.get("line") or "default").strip() or "default"
-            if line not in lines:
-                lines[line] = line
-            cleaned_entries.append({
-                "id": str(e.get("id") or f"e-{idx + 1}"),
-                "line": line,
-                "status": norm_status(e.get("status", "未验证")),
-                "claim": str(e.get("claim", "")).strip(),
-                "evidence": str(e.get("evidence", "")).strip(),
-                "updatedAt": e.get("updatedAt") or "",
-            })
-        return {"version": int(data.get("version") or 1), "lines": lines, "entries": cleaned_entries}
-    except Exception:
-        return default_project()
+
+    data = read_json_strict(LIBRARY_PATH, default_project)
+    if not isinstance(data, dict):
+        raise CorruptedStoreError(f"Expected JSON object in '{LIBRARY_PATH}'")
+
+    lines = dict(data.get("lines")) if isinstance(data.get("lines"), dict) else {}
+    raw_entries = data.get("entries") if isinstance(data.get("entries"), list) else []
+    now_iso = datetime.now(timezone.utc).isoformat()
+    cleaned_entries = []
+    for idx, item in enumerate(raw_entries):
+        entry = normalize_entry(item, idx, now_iso)
+        if not entry:
+            continue
+        if entry["line"] not in lines:
+            lines[entry["line"]] = entry["line"]
+        cleaned_entries.append(entry)
+
+    return {"version": int(data.get("version") or 2), "lines": lines, "entries": cleaned_entries}
 
 
 def save_project(proj: dict) -> dict:
-    KB_DIR.mkdir(parents=True, exist_ok=True)
-    lines = proj.get("lines") if isinstance(proj.get("lines"), dict) else {}
-    entries = proj.get("entries") if isinstance(proj.get("entries"), list) else []
-    cleaned = []
+    # Fail-closed check: if existing library.json is corrupted, refuse to silently overwrite it!
+    existing_by_id = {}
+    if LIBRARY_PATH.exists():
+        prev = load_project()
+        existing_by_id = {e["id"]: e for e in prev.get("entries", [])}
+
+    lines = dict(proj.get("lines")) if isinstance(proj.get("lines"), dict) else {}
+    raw_entries = proj.get("entries") if isinstance(proj.get("entries"), list) else []
     now_iso = datetime.now(timezone.utc).isoformat()
-    for idx, e in enumerate(entries):
-        if not isinstance(e, dict) or not str(e.get("claim", "")).strip():
+    cleaned = []
+    for idx, item in enumerate(raw_entries):
+        entry = normalize_entry(item, idx, now_iso)
+        if not entry:
             continue
-        line = str(e.get("line") or "default").strip() or "default"
-        if line not in lines:
-            lines[line] = line
-        cleaned.append({
-            "id": str(e.get("id") or f"e-{int(time.time())}-{idx}"),
-            "line": line,
-            "status": norm_status(e.get("status", "未验证")),
-            "claim": str(e.get("claim", "")).strip(),
-            "evidence": str(e.get("evidence", "")).strip(),
-            "updatedAt": e.get("updatedAt") or now_iso,
-        })
-    out = {"version": int(proj.get("version") or 1), "lines": lines, "entries": cleaned}
-    LIBRARY_PATH.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+        if entry["line"] not in lines:
+            lines[entry["line"]] = entry["line"]
+        # Preserve status/evidence change history instead of silently discarding prior evidence
+        old = existing_by_id.get(entry["id"])
+        if old and (old["status"] != entry["status"] or old["evidence"] != entry["evidence"]):
+            hist = list(old.get("history") or [])
+            hist.append({
+                "at": now_iso,
+                "prevStatus": old["status"],
+                "newStatus": entry["status"],
+                "prevEvidence": old["evidence"],
+            })
+            entry["history"] = hist[-10:]
+            entry["updatedAt"] = now_iso
+        cleaned.append(entry)
+
+    out = {"version": max(2, int(proj.get("version") or 2)), "lines": lines, "entries": cleaned}
+    atomic_write_json(LIBRARY_PATH, out, allowed_root=KB_DIR)
     return out
+
+
+def archive_messages(messages: list, session_id: str = "default", archive_dir: Path | None = None) -> dict:
+    target_dir = archive_dir or ARCHIVE_DIR
+    try:
+        ensure_within_root(target_dir, KB_DIR)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        sid8 = re.sub(r"[^A-Za-z0-9_-]", "", str(session_id or "default"))[:8] or "default"
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S-%fZ")
+        file_path = target_dir / f"{sid8}-{stamp}.jsonl"
+        sanitized_lines = []
+        for m in messages:
+            if isinstance(m, dict):
+                copy_m = dict(m)
+                if isinstance(copy_m.get("content"), str):
+                    copy_m["content"] = redact_secrets(copy_m["content"])
+                sanitized_lines.append(json.dumps(copy_m, ensure_ascii=False))
+            else:
+                sanitized_lines.append(json.dumps(redact_secrets(str(m)), ensure_ascii=False))
+        content = ("\n".join(sanitized_lines) + "\n") if sanitized_lines else ""
+        atomic_write_text(file_path, content, allowed_root=KB_DIR)
+        return {"ok": True, "filePath": str(file_path), "count": len(sanitized_lines)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def estimate_message_chars(messages: list) -> int:
+    total = 0
+    for m in messages or []:
+        if isinstance(m, dict):
+            c = m.get("content", "")
+            if isinstance(c, str):
+                total += len(c)
+            elif isinstance(c, list):
+                total += sum(len(str(p.get("text", "") if isinstance(p, dict) else p)) for p in c)
+    return total
+
+
+def checkpoint_fits(rendered_text: str, replaced_messages: list, max_ratio: float = 0.22) -> bool:
+    shadow_chars = estimate_message_chars(replaced_messages)
+    if shadow_chars <= 0:
+        return True
+    return len(rendered_text) <= shadow_chars * max_ratio
 
 
 def extract_keywords(text: str, max_kw: int = 12) -> list:
@@ -171,32 +339,160 @@ def extract_keywords(text: str, max_kw: int = 12) -> list:
     return [k for k, _ in ranked[:max_kw]]
 
 
-def search_entries(proj: dict, query: str, limit: int = 5) -> list:
+def load_turns() -> list:
+    data = read_json_strict(TURNS_PATH, list)
+    if not isinstance(data, list):
+        raise CorruptedStoreError(f"Expected JSON array in '{TURNS_PATH}'")
+    return data
+
+
+def consolidate_turn(
+    session_id: str = "default",
+    line: str = "default",
+    user_message: str = "",
+    assistant_message: str = "",
+    facts: list | None = None,
+) -> dict:
+    """
+    Archive turn to L3 JSONL (fail-closed), record an UNVERIFIED turn_observation
+    scoped to `session_id`, optionally merge explicit facts, and render checkpoint.
+    """
+    turn_messages = []
+    if user_message:
+        turn_messages.append({"role": "user", "content": user_message})
+    if assistant_message:
+        turn_messages.append({"role": "assistant", "content": assistant_message})
+
+    archived = archive_messages(turn_messages, session_id=session_id)
+    if not archived["ok"]:
+        return {"ok": False, "stage": "archive", "error": archived["error"]}
+
+    # Fail-closed read of existing stores
+    proj = load_project()
+    turns = load_turns()
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if facts:
+        by_key = {(e["line"], norm_key(e["claim"])): idx for idx, e in enumerate(proj["entries"])}
+        for f in facts:
+            if not isinstance(f, dict) or not str(f.get("claim", "")).strip():
+                continue
+            f_line = str(f.get("line") or line or "default").strip() or "default"
+            if f_line not in proj["lines"]:
+                proj["lines"][f_line] = f_line
+            st = norm_status(f.get("status", "未验证"))
+            key = (f_line, norm_key(f["claim"]))
+            if key in by_key:
+                idx = by_key[key]
+                proj["entries"][idx]["status"] = st
+                proj["entries"][idx]["verificationStatus"] = CN_TO_EN_STATUS[st]
+                if f.get("evidence"):
+                    proj["entries"][idx]["evidence"] = str(f["evidence"]).strip()
+                if f.get("scope"):
+                    proj["entries"][idx]["scope"] = str(f["scope"]).strip()
+            else:
+                proj["entries"].append({
+                    "id": str(f.get("id") or f"f-{int(time.time())}-{len(proj['entries']) + 1}"),
+                    "line": f_line,
+                    "recordType": "fact",
+                    "status": st,
+                    "verificationStatus": CN_TO_EN_STATUS[st],
+                    "provenance": str(f.get("provenance") or "assistant"),
+                    "claim": str(f["claim"]).strip(),
+                    "evidence": str(f.get("evidence", "")).strip(),
+                    "scope": str(f.get("scope", "")).strip(),
+                    "updatedAt": now_iso,
+                    "history": [],
+                })
+        proj = save_project(proj)
+
+    combined = redact_secrets(f"{user_message}\n{assistant_message}".strip())
+    keywords = extract_keywords(combined, 12)
+    turn_node = {
+        "id": f"turn:{str(session_id)[:8]}:{len(turns) + 1}",
+        "sessionId": str(session_id or "default"),
+        "line": str(line or "default"),
+        "recordType": "turn_observation",
+        "status": "未验证",
+        "verificationStatus": "unverified",
+        "provenance": "assistant",
+        "title": re.sub(r"\s+", " ", redact_secrets(user_message or assistant_message))[:100],
+        "snippet": re.sub(r"\s+", " ", redact_secrets(assistant_message or user_message))[:180],
+        "keywords": keywords,
+        "l3Ref": {"filePath": archived["filePath"], "count": archived["count"]},
+        "createdAt": now_iso,
+    }
+    turns.append(turn_node)
+    atomic_write_json(TURNS_PATH, turns, allowed_root=KB_DIR)
+
+    cp_text, render_ms = render_checkpoint(proj, query=user_message, session_id=session_id, turns=turns)
+    return {
+        "ok": True,
+        "turnId": turn_node["id"],
+        "recordType": turn_node["recordType"],
+        "verificationStatus": turn_node["verificationStatus"],
+        "keywords": keywords,
+        "archiveFile": archived["filePath"],
+        "renderMs": render_ms,
+        "checkpoint": cp_text,
+    }
+
+
+def search_entries(proj: dict, query: str, limit: int = 5, session_id: str | None = None, turns: list | None = None) -> list:
     q_kws = extract_keywords(query, 12)
     if not q_kws:
         return []
-    entries = proj.get("entries", [])
+
+    docs = []
+    for e in proj.get("entries", []):
+        docs.append({
+            **e,
+            "searchText": f"{e.get('claim', '')} {e.get('evidence', '')} {e.get('scope', '')} {e.get('line', '')}",
+        })
+    for t in (turns or []):
+        if session_id and t.get("sessionId") != session_id:
+            continue
+        docs.append({
+            "id": t["id"],
+            "line": t.get("line", "default"),
+            "recordType": t.get("recordType", "turn_observation"),
+            "status": t.get("status", "未验证"),
+            "verificationStatus": t.get("verificationStatus", "unverified"),
+            "claim": t.get("title", t["id"]),
+            "evidence": t.get("snippet", ""),
+            "l3Ref": t.get("l3Ref"),
+            "searchText": f"{t.get('title', '')} {t.get('snippet', '')} {' '.join(t.get('keywords', []))}",
+        })
+
     inverted = {}
-    for e in entries:
-        kws = extract_keywords(f"{e.get('claim', '')} {e.get('evidence', '')} {e.get('line', '')}", 10)
+    for d in docs:
+        kws = extract_keywords(d["searchText"], 12)
         for idx, kw in enumerate(kws):
-            inverted.setdefault(kw, []).append((e["id"], max(0.4, 1.0 - idx * 0.05)))
-    total_docs = max(1, len(entries))
-    by_id = {e["id"]: e for e in entries}
+            inverted.setdefault(kw, []).append((d["id"], max(0.4, 1.0 - idx * 0.05)))
+
+    total_docs = max(1, len(docs))
+    by_id = {d["id"]: d for d in docs}
     scores = {}
     for kw in q_kws:
         postings = inverted.get(kw, [])
         if not postings:
             continue
         idf = math.log(1.0 + total_docs / len(postings))
-        for eid, weight in postings:
-            boost = STATUS_BOOST.get(by_id[eid]["status"], 1.0)
-            scores[eid] = scores.get(eid, 0.0) + weight * idf * boost
+        for did, weight in postings:
+            doc = by_id[did]
+            boost = STATUS_BOOST.get(doc["status"], 1.0)
+            scores[did] = scores.get(did, 0.0) + weight * idf * boost
+
     top = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:limit]
-    return [{**by_id[eid], "score": round(sc, 3)} for eid, sc in top]
+    results = []
+    for did, sc in top:
+        clean = {k: v for k, v in by_id[did].items() if k != "searchText"}
+        clean["score"] = round(sc, 3)
+        results.append(clean)
+    return results
 
 
-def render_checkpoint(proj: dict, query: str = "") -> tuple[str, float]:
+def render_checkpoint(proj: dict, query: str = "", session_id: str | None = None, turns: list | None = None) -> tuple[str, float]:
     t0 = time.perf_counter()
     by_line = {k: {"成立": 0, "边缘": 0, "阴性": 0, "未验证": 0} for k in proj["lines"]}
     for e in proj["entries"]:
@@ -207,32 +503,66 @@ def render_checkpoint(proj: dict, query: str = "") -> tuple[str, float]:
         f"- L1/{k} ({proj['lines'].get(k, k)}): 成立 {c['成立']} / 边缘 {c['边缘']} / 阴性 {c['阴性']} / 未验证 {c['未验证']}"
         for k, c in by_line.items()
     ]
-    neg_lines = [f"- [{e['line']}][阴性/勿重踩] {e['claim']}" for e in proj["entries"] if e["status"] == "阴性"]
+    neg_lines = [
+        f"- [{e['line']}][阴性/勿重踩] {e['claim']}" + (f" (条件: {e['scope']})" if e.get("scope") else "")
+        for e in proj["entries"]
+        if e["status"] == "阴性"
+    ]
     open_lines = [
         f"- [{e['line']}][{e['status']}] {e['claim']}"
         for e in proj["entries"]
         if e["status"] in ("边缘", "未验证")
     ]
 
-    blocks = ["### L0/L1 分级目录与项目进度\n" + "\n".join(l1_lines)]
+    blocks = ["### L0/L1 分级目录与台账状态\n" + "\n".join(l1_lines)]
     if query:
-        hits = search_entries(proj, query, 4)
+        hits = search_entries(proj, query, limit=4, session_id=session_id, turns=turns)
         if hits:
-            blocks.append("### IIPS 相关历史召回\n" + "\n".join(f"- [{h['line']}][{h['status']}] {h['claim']}" for h in hits))
+            blocks.append(
+                "### IIPS 关键词召回\n"
+                + "\n".join(f"- [{h['line']}][{h['status']}][{h.get('recordType', 'fact')}] {h['claim']}" for h in hits)
+            )
     if open_lines:
         blocks.append("### 待推进 / 边缘项\n" + "\n".join(open_lines[:6]))
     if neg_lines:
         blocks.append("### 已否决 / 勿重复尝试\n" + "\n".join(neg_lines[:5]))
 
     text = '<compacted-summary source="deterministic-checkpoint" engine="iips">\n' + "\n\n".join(blocks) + "\n</compacted-summary>"
-    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
     return text, elapsed_ms
 
 
+def load_session_modes() -> dict:
+    data = read_json_strict(MODES_PATH, dict)
+    if not isinstance(data, dict):
+        raise CorruptedStoreError(f"Expected JSON object in '{MODES_PATH}'")
+    return data
+
+
+def get_session_mode(conversation_id: str) -> str:
+    if not conversation_id:
+        return "both"
+    modes = load_session_modes()
+    m = str(modes.get(conversation_id, "both")).strip().lower()
+    return m if m in VALID_MODES else "both"
+
+
+def set_session_mode(conversation_id: str, mode: str) -> str:
+    clean_mode = str(mode or "both").strip().lower()
+    if clean_mode not in VALID_MODES:
+        raise ValueError(f"Invalid mode: {mode}. Must be one of {VALID_MODES}")
+    cid = str(conversation_id or "default").strip() or "default"
+    modes = load_session_modes()
+    modes[cid] = clean_mode
+    atomic_write_json(MODES_PATH, modes, allowed_root=KB_DIR)
+    return clean_mode
+
+
 def read_live_telemetry() -> dict:
-    """Pure local 0-cost parser for the active Antigravity conversation transcript.jsonl."""
+    """Pure local parser for the active Antigravity conversation transcript.jsonl (0 LLM calls)."""
     empty = {
         "available": False,
+        "source": "none",
         "conversationId": "",
         "userTurns": 0,
         "modelSteps": 0,
@@ -298,6 +628,7 @@ def read_live_telemetry() -> dict:
         session_cache_pct = round((total_cache / denom) * 100.0, 1) if denom > 0 else 0.0
         return {
             "available": True,
+            "source": "live_transcript",
             "conversationId": target.parent.parent.parent.name[:8],
             "userTurns": user_turns,
             "modelSteps": model_steps,
@@ -313,51 +644,27 @@ def read_live_telemetry() -> dict:
         return empty
 
 
-def load_session_modes() -> dict:
-    if not MODES_PATH.exists():
-        return {}
-    try:
-        data = json.loads(MODES_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def get_session_mode(conversation_id: str) -> str:
-    if not conversation_id:
-        return "both"
-    modes = load_session_modes()
-    m = str(modes.get(conversation_id, "both")).strip().lower()
-    return m if m in VALID_MODES else "both"
-
-
-def set_session_mode(conversation_id: str, mode: str) -> str:
-    clean_mode = str(mode or "both").strip().lower()
-    if clean_mode not in VALID_MODES:
-        raise ValueError(f"Invalid mode: {mode}. Must be one of {VALID_MODES}")
-    cid = str(conversation_id or "default").strip() or "default"
-    KB_DIR.mkdir(parents=True, exist_ok=True)
-    modes = load_session_modes()
-    modes[cid] = clean_mode
-    MODES_PATH.write_text(json.dumps(modes, ensure_ascii=False, indent=2), encoding="utf-8")
-    return clean_mode
-
-
 def build_state_payload(query: str = "") -> dict:
     proj = load_project()
-    cp_text, render_ms = render_checkpoint(proj, query)
+    turns = load_turns()
+    telemetry = read_live_telemetry()
+    conv_id = telemetry.get("conversationId") or "default"
+    session_mode = get_session_mode(conv_id)
+    cp_text, render_ms = render_checkpoint(proj, query=query, session_id=conv_id, turns=turns)
+
     counts = {"成立": 0, "边缘": 0, "阴性": 0, "未验证": 0}
     for e in proj["entries"]:
         counts[e["status"]] = counts.get(e["status"], 0) + 1
     active_total = len(proj["entries"]) - counts["阴性"]
     progress_pct = round((counts["成立"] / active_total) * 100) if active_total > 0 else 0
-    telemetry = read_live_telemetry()
-    conv_id = telemetry.get("conversationId") or "default"
-    session_mode = get_session_mode(conv_id)
+
     est_cp_tokens = max(1, round(len(cp_text) / 2.2))
-    base_ctx = telemetry["latestContextTokens"] if telemetry["latestContextTokens"] > 0 else 12000
-    est_saved_pct = max(0.0, round((1 - est_cp_tokens / base_ctx) * 100, 1))
+    size_ratio_pct = None
+    if telemetry["latestContextTokens"] > 0:
+        size_ratio_pct = round((est_cp_tokens / telemetry["latestContextTokens"]) * 100.0, 2)
+
     return {
+        "mode": "live",
         "project": proj,
         "checkpointText": cp_text,
         "libraryPath": str(LIBRARY_PATH),
@@ -369,11 +676,12 @@ def build_state_payload(query: str = "") -> dict:
             "progressPct": progress_pct,
             "totalLines": len(proj["lines"]),
             "totalEntries": len(proj["entries"]),
+            "totalTurns": len(turns),
             "renderMs": render_ms,
             "checkpointChars": len(cp_text),
             "estCheckpointTokens": est_cp_tokens,
-            "estSavedPctVsContext": est_saved_pct,
-            "llmCalls": 0,
+            "sizeRatioPct": size_ratio_pct,
+            "renderLlmCalls": 0,
         },
     }
 
@@ -382,7 +690,7 @@ TOOLS = [
     {
         "name": "open_mindmap",
         "title": "IIPS 脑图与知识库",
-        "description": "Open the interactive IIPS Mind-Map, personal knowledge base (project progress), and 0-cost checkpoint stats panel.",
+        "description": "Open the interactive IIPS Mind-Map, auditable epistemic ledger, and local telemetry panel.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -402,11 +710,12 @@ TOOLS = [
     {
         "name": "iips_search",
         "title": "IIPS 关键词检索",
-        "description": "Search the personal knowledge base using the IIPS inverted index with epistemic status weighting.",
+        "description": "Search ledger facts and session-scoped turn observations using the IIPS inverted index.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search query (Chinese or English)."},
+                "sessionId": {"type": "string", "description": "Optional session ID filter for turn observations."},
                 "limit": {"type": "integer", "description": "Max results (default 5)."},
             },
             "required": ["query"],
@@ -415,7 +724,7 @@ TOOLS = [
     {
         "name": "iips_render_checkpoint",
         "title": "渲染 IIPS 检查点",
-        "description": "Render a deterministic 0-LLM-cost <compacted-summary> checkpoint from the personal knowledge base.",
+        "description": "Deterministically render <compacted-summary> from local library.json (0 LLM calls during rendering).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -424,16 +733,32 @@ TOOLS = [
         },
     },
     {
+        "name": "iips_consolidate_turn",
+        "title": "归档并巩固本轮对话",
+        "description": "Fail-closed archive raw turn to L3 JSONL (with secret redaction), record an unverified turn_observation, optionally update facts, and render checkpoint.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sessionId": {"type": "string"},
+                "line": {"type": "string"},
+                "userMessage": {"type": "string"},
+                "assistantMessage": {"type": "string"},
+                "facts": {"type": "array", "items": {"type": "object"}},
+            },
+            "required": ["userMessage"],
+        },
+    },
+    {
         "name": "app_load_state",
         "title": "Load KB State (App)",
-        "description": "App-only tool to fetch the latest library.json state and 0-cost stats.",
+        "description": "App-only tool to fetch the latest library.json state and live telemetry.",
         "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
         "name": "app_save_project",
         "title": "Save KB Project (App)",
-        "description": "App-only tool to persist library.json edits eagerly to disk.",
+        "description": "App-only tool to persist library.json edits atomically to disk.",
         "inputSchema": {
             "type": "object",
             "properties": {"project": {"type": "object"}},
@@ -465,16 +790,20 @@ def handle_tool(name: str, args: dict) -> dict:
         st = payload["stats"]
         summary = (
             f"已加载 IIPS 个人知识库（总进度 {st['progressPct']}%，共 {st['totalLines']} 条主线 / "
-            f"{st['totalEntries']} 条记录，阴性防踩坑 {st['counts']['阴性']} 条，本地渲染耗时 {st['renderMs']} ms，0 模型花销）。"
+            f"{st['totalEntries']} 条记录，阴性防踩坑 {st['counts']['阴性']} 条，渲染耗时 {st['renderMs']} ms，渲染阶段 0 模型调用）。"
         )
-        return {
-            "content": [{"type": "text", "text": summary}],
-            "structuredContent": payload,
-        }
+        return {"content": [{"type": "text", "text": summary}], "structuredContent": payload}
 
     if name == "iips_search":
         proj = load_project()
-        hits = search_entries(proj, args.get("query", ""), int(args.get("limit") or 5))
+        turns = load_turns()
+        hits = search_entries(
+            proj,
+            args.get("query", ""),
+            limit=int(args.get("limit") or 5),
+            session_id=args.get("sessionId"),
+            turns=turns,
+        )
         return {
             "content": [{"type": "text", "text": json.dumps({"query": args.get("query", ""), "hits": hits}, ensure_ascii=False, indent=2)}],
             "structuredContent": {"hits": hits},
@@ -482,26 +811,27 @@ def handle_tool(name: str, args: dict) -> dict:
 
     if name == "iips_render_checkpoint":
         payload = build_state_payload(args.get("query", ""))
-        return {
-            "content": [{"type": "text", "text": payload["checkpointText"]}],
-            "structuredContent": payload,
-        }
+        return {"content": [{"type": "text", "text": payload["checkpointText"]}], "structuredContent": payload}
+
+    if name == "iips_consolidate_turn":
+        res = consolidate_turn(
+            session_id=args.get("sessionId") or "default",
+            line=args.get("line") or "default",
+            user_message=args.get("userMessage") or "",
+            assistant_message=args.get("assistantMessage") or "",
+            facts=args.get("facts") or [],
+        )
+        return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False, indent=2)}], "structuredContent": res}
 
     if name == "app_load_state":
         payload = build_state_payload(args.get("query", ""))
-        return {
-            "content": [{"type": "text", "text": "ok"}],
-            "structuredContent": payload,
-        }
+        return {"content": [{"type": "text", "text": "ok"}], "structuredContent": payload}
 
     if name == "app_save_project":
         saved = save_project(args.get("project", {}))
         payload = build_state_payload("")
         payload["project"] = saved
-        return {
-            "content": [{"type": "text", "text": "saved"}],
-            "structuredContent": payload,
-        }
+        return {"content": [{"type": "text", "text": "saved"}], "structuredContent": payload}
 
     if name == "app_set_session_mode":
         tel = read_live_telemetry()
@@ -509,10 +839,7 @@ def handle_tool(name: str, args: dict) -> dict:
         new_mode = set_session_mode(cid, args.get("mode", "both"))
         payload = build_state_payload("")
         payload["sessionMode"] = new_mode
-        return {
-            "content": [{"type": "text", "text": f"mode={new_mode}"}],
-            "structuredContent": payload,
-        }
+        return {"content": [{"type": "text", "text": f"mode={new_mode}"}], "structuredContent": payload}
 
     raise ValueError(f"Unknown tool: {name}")
 
@@ -536,7 +863,7 @@ def main() -> None:
         method = req.get("method")
         params = req.get("params") or {}
         if req_id is None:
-            continue  # notification
+            continue
 
         try:
             if method == "initialize":
@@ -546,7 +873,7 @@ def main() -> None:
                     "result": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {"tools": {}, "resources": {}},
-                        "serverInfo": {"name": "compaction-checkpoint-app", "version": "0.5.0"},
+                        "serverInfo": {"name": "compaction-checkpoint-app", "version": "0.5.1"},
                     },
                 })
             elif method == "tools/list":

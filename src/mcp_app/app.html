@@ -257,7 +257,7 @@
   <header>
     <div class="brand">
       <h1>IIPS 脑图与个人知识库</h1>
-      <span class="badge">0 模型花销 · 本地实时落盘</span>
+      <span class="badge" id="connBadge">已连接本地服务 · 渲染 0 模型调用</span>
       <span class="save-status" id="saveStatus"></span>
     </div>
     <div class="toolbar">
@@ -439,7 +439,8 @@
           statusEl.textContent = '已同步到 library.json';
           setTimeout(() => { statusEl.textContent = ''; }, 2000);
         } catch (e) {
-          statusEl.textContent = '保存失败';
+          statusEl.style.color = '#f87171';
+          statusEl.textContent = `保存被拒绝（防覆盖保护）: ${e.message || '文件异常'}`;
         }
       }
       renderAll();
@@ -454,27 +455,34 @@
       return `${num} tok`;
     }
 
+    function fmtMs(ms) {
+      const n = Number(ms);
+      if (!Number.isFinite(n)) return '--';
+      return n < 0.1 ? '<0.1 ms' : `${n.toFixed(2)} ms`;
+    }
+
     function renderMetrics() {
       if (!payload || !payload.stats) return;
       const st = payload.stats;
       const tel = payload.telemetry || {};
       if (tel.available) {
         document.getElementById('mContext').textContent = fmtTok(tel.latestContextTokens);
-        document.getElementById('mContextSub').textContent = `IIPS 检查点 ~${st.estCheckpointTokens} tok (省 ${st.estSavedPctVsContext}%)`;
+        const ratioText = st.sizeRatioPct != null ? `尺寸比 ${st.sizeRatioPct}%` : '仅尺寸参考';
+        document.getElementById('mContextSub').textContent = `台账检查点 ~${st.estCheckpointTokens} tok (估算 · ${ratioText})`;
         document.getElementById('mTurns').textContent = `${tel.userTurns} 轮 / ${tel.modelSteps} 步`;
-        document.getElementById('mTurnsSub').textContent = `会话 ${tel.conversationId} · 输出 ${fmtTok(tel.totalOutputTokens)}`;
+        document.getElementById('mTurnsSub').textContent = `实测会话 ${tel.conversationId} · 输出 ${fmtTok(tel.totalOutputTokens)}`;
         document.getElementById('mCache').textContent = `${tel.sessionCacheHitPct}%`;
         document.getElementById('mCacheSub').textContent = `最近一步 ${tel.latestCacheHitPct}% · 命中 ${fmtTok(tel.totalCacheReadTokens)}`;
       } else {
         document.getElementById('mContext').textContent = `~${st.estCheckpointTokens} tok`;
-        document.getElementById('mContextSub').textContent = '未检测到本地会话日志';
+        document.getElementById('mContextSub').textContent = '估算检查点体积 (未检测到会话日志)';
         document.getElementById('mTurns').textContent = '--';
-        document.getElementById('mTurnsSub').textContent = '等待会话记录';
+        document.getElementById('mTurnsSub').textContent = '等待本地会话日志';
         document.getElementById('mCache').textContent = '--%';
-        document.getElementById('mCacheSub').textContent = '0 模型花销';
+        document.getElementById('mCacheSub').textContent = '渲染阶段 0 模型调用';
       }
       document.getElementById('mProgress').textContent = `${st.progressPct}% · 阴性 ${st.counts['阴性'] || 0}`;
-      document.getElementById('mLatencySub').textContent = `本地渲染 ${st.renderMs} ms · 0 模型花销`;
+      document.getElementById('mLatencySub').textContent = `本地渲染 ${fmtMs(st.renderMs)} · 渲染 0 模型调用`;
       const activeMode = payload.sessionMode || 'both';
       document.querySelectorAll('#modeTabs button').forEach(b => b.classList.toggle('active', b.dataset.mode === activeMode));
       document.getElementById('fullCpOut').textContent = activeMode === 'off'
@@ -641,10 +649,12 @@
         box.innerHTML = `<div style="font-size:12px;color:var(--muted);">点击脑图中的任意 L2 节点即可修改状态、内容或删除（实时落盘保存）。</div>`;
         return;
       }
+      const histLen = Array.isArray(entry.history) ? entry.history.length : 0;
       box.innerHTML = `
-        <div style="font-size:11px;color:var(--muted);">ID: ${esc(entry.id)} · 主线 ${esc(entry.line)}</div>
+        <div style="font-size:11px;color:var(--muted);">ID: ${esc(entry.id)} · 主线 ${esc(entry.line)} · 来源 ${esc(entry.provenance || 'user')} · 变更历史 ${histLen} 次</div>
         <select id="editStatus">${['成立','边缘','阴性','未验证'].map(s => `<option value="${s}" ${entry.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
         <input id="editClaim" value="${esc(entry.claim)}" />
+        <input id="editScope" value="${esc(entry.scope || '')}" placeholder="适用条件/边界（阴性结论建议填写）" />
         <textarea id="editEvidence">${esc(entry.evidence || '')}</textarea>
         <div class="row">
           <button class="btn primary" style="flex:1" onclick="window.__saveEdit()">保存</button>
@@ -696,7 +706,9 @@
       if (!e) return;
       e.status = document.getElementById('editStatus').value;
       e.claim = document.getElementById('editClaim').value.trim() || e.claim;
+      e.scope = document.getElementById('editScope').value.trim();
       e.evidence = document.getElementById('editEvidence').value.trim();
+      e.provenance = 'human_review';
       persistProject();
     };
     window.__delEdit = () => {
