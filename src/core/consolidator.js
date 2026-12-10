@@ -112,8 +112,12 @@ export function consolidateTurn({
   const keywords = extractKeywords(combinedText, 12);
   const turnNode = {
     id: `turn:${String(sessionId).slice(0, 8)}:${turnNodes.length + 1}`,
+    sessionId: String(sessionId || 'default'),
     line,
-    status: '成立',
+    recordType: 'turn_observation',
+    status: '未验证',
+    verificationStatus: 'unverified',
+    provenance: 'assistant',
     title: String(userMessage || assistantMessage).replace(/\s+/g, ' ').slice(0, 80),
     snippet: String(assistantMessage || userMessage).replace(/\s+/g, ' ').slice(0, 180),
     keywords,
