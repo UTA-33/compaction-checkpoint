@@ -256,26 +256,27 @@
 <body>
   <header>
     <div class="brand">
-      <h1>IIPS 脑图与个人知识库</h1>
-      <span class="badge">0 模型花销 · 本地实时落盘</span>
+      <h1 id="appTitle">IIPS Mind-Map & Knowledge Base</h1>
+      <span class="badge" id="appBadge">0 LLM Cost · Deterministic Local State</span>
       <span class="save-status" id="saveStatus"></span>
     </div>
     <div class="toolbar">
       <div class="tabs" id="viewTabs">
-        <button data-view="mindmap" class="active">脑图</button>
-        <button data-view="progress" class="narrow-only">主线进度</button>
-        <button data-view="editor" class="narrow-only">编辑/新增</button>
-        <button data-view="checkpoint">检查点</button>
+        <button data-view="mindmap" class="active" id="tabMap">Mind-Map</button>
+        <button data-view="progress" class="narrow-only" id="tabProg">Progress</button>
+        <button data-view="editor" class="narrow-only" id="tabEdit">Edit</button>
+        <button data-view="checkpoint" id="tabCp">Checkpoint</button>
       </div>
-      <button class="btn" id="refreshBtn">刷新</button>
+      <button class="btn" id="langBtn">中文 / EN</button>
+      <button class="btn" id="refreshBtn">Refresh</button>
     </div>
   </header>
 
   <div class="metrics-strip" id="metricsStrip">
-    <div class="m-card"><div class="k">当前上下文占用</div><div class="v" id="mContext" style="color:var(--accent)">--</div><div class="s" id="mContextSub">检查点压缩 --</div></div>
-    <div class="m-card"><div class="k">对话轮次 / 模型步数</div><div class="v" id="mTurns">--</div><div class="s" id="mTurnsSub">会话 --</div></div>
-    <div class="m-card"><div class="k">缓存命中率 (Prompt Cache)</div><div class="v" id="mCache" style="color:var(--ok)">--%</div><div class="s" id="mCacheSub">最近一步 --%</div></div>
-    <div class="m-card"><div class="k">知识库进度 / 阴性防踩坑</div><div class="v" id="mProgress">--%</div><div class="s" id="mLatencySub">渲染 -- ms · 0花销</div></div>
+    <div class="m-card"><div class="k" id="kContext">Active Context</div><div class="v" id="mContext" style="color:var(--accent)">--</div><div class="s" id="mContextSub">--</div></div>
+    <div class="m-card"><div class="k" id="kTurns">Turns / Steps</div><div class="v" id="mTurns">--</div><div class="s" id="mTurnsSub">--</div></div>
+    <div class="m-card"><div class="k" id="kCache">Prompt Cache Hit</div><div class="v" id="mCache" style="color:var(--ok)">--%</div><div class="s" id="mCacheSub">--</div></div>
+    <div class="m-card"><div class="k" id="kProg">Progress / Negative Guards</div><div class="v" id="mProgress">--%</div><div class="s" id="mLatencySub">--</div></div>
   </div>
 
   <div class="main-split" id="mainSplit" data-mobile-tab="mindmap">
@@ -349,6 +350,44 @@
 
   <script>
     const STATUS_COLORS = { '成立': '#22c55e', '边缘': '#f59e0b', '阴性': '#ef4444', '未验证': '#a855f7' };
+    let lang = (navigator.language || 'en').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    const I18N = {
+      zh: {
+        title: 'IIPS 脑图与个人知识库', badge: '0 模型花销 · 本地实时落盘',
+        tabMap: '脑图', tabProg: '主线进度', tabEdit: '编辑/新增', tabCp: '检查点', refresh: '刷新',
+        kContext: '当前上下文占用', kTurns: '对话轮次 / 模型步数', kCache: '缓存命中率 (Prompt Cache)', kProg: '知识库进度 / 阴性防踩坑',
+        expandAll: '全部展开', collapseAll: '全部折叠', reset: '重置', searchPh: 'IIPS 关键词高亮检索...',
+      },
+      en: {
+        title: 'IIPS Mind-Map & Knowledge Base', badge: '0 LLM Cost · Deterministic Local State',
+        tabMap: 'Mind-Map', tabProg: 'Progress', tabEdit: 'Edit', tabCp: 'Checkpoint', refresh: 'Refresh',
+        kContext: 'Active Context', kTurns: 'Turns / Model Steps', kCache: 'Prompt Cache Hit', kProg: 'Progress / Negative Guards',
+        expandAll: 'Expand All', collapseAll: 'Collapse All', reset: 'Reset', searchPh: 'IIPS keyword search...',
+      },
+    };
+    function applyLang() {
+      const t = I18N[lang];
+      document.getElementById('appTitle').textContent = t.title;
+      document.getElementById('appBadge').textContent = t.badge;
+      document.getElementById('tabMap').textContent = t.tabMap;
+      document.getElementById('tabProg').textContent = t.tabProg;
+      document.getElementById('tabEdit').textContent = t.tabEdit;
+      document.getElementById('tabCp').textContent = t.tabCp;
+      document.getElementById('refreshBtn').textContent = t.refresh;
+      document.getElementById('kContext').textContent = t.kContext;
+      document.getElementById('kTurns').textContent = t.kTurns;
+      document.getElementById('kCache').textContent = t.kCache;
+      document.getElementById('kProg').textContent = t.kProg;
+      document.getElementById('expandAllBtn').textContent = t.expandAll;
+      document.getElementById('collapseAllBtn').textContent = t.collapseAll;
+      document.getElementById('zoomReset').textContent = t.reset;
+      document.getElementById('searchInput').placeholder = t.searchPh;
+    }
+    document.getElementById('langBtn').addEventListener('click', () => {
+      lang = lang === 'zh' ? 'en' : 'zh';
+      applyLang();
+    });
+    applyLang();
     let payload = null;
     let activeStatus = null;
     let activeLine = null;
