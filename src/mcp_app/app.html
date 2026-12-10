@@ -261,6 +261,11 @@
       <span class="save-status" id="saveStatus"></span>
     </div>
     <div class="toolbar">
+      <div class="tabs" id="modeTabs" title="按当前对话独立切换压缩模式">
+        <button data-mode="off">官方</button>
+        <button data-mode="template">仅检查点</button>
+        <button data-mode="both" class="active">混合</button>
+      </div>
       <div class="tabs" id="viewTabs">
         <button data-view="mindmap" class="active">脑图</button>
         <button data-view="progress" class="narrow-only">主线进度</button>
@@ -470,7 +475,11 @@
       }
       document.getElementById('mProgress').textContent = `${st.progressPct}% · 阴性 ${st.counts['阴性'] || 0}`;
       document.getElementById('mLatencySub').textContent = `本地渲染 ${st.renderMs} ms · 0 模型花销`;
-      document.getElementById('fullCpOut').textContent = payload.checkpointText || '';
+      const activeMode = payload.sessionMode || 'both';
+      document.querySelectorAll('#modeTabs button').forEach(b => b.classList.toggle('active', b.dataset.mode === activeMode));
+      document.getElementById('fullCpOut').textContent = activeMode === 'off'
+        ? '(当前对话已切换为「官方」模式：不注入 IIPS 检查点，仅保留本地脑图记录。)'
+        : (payload.checkpointText || '');
     }
 
     function renderSidebar() {
@@ -789,6 +798,23 @@
       const btn = e.target.closest('button');
       if (!btn) return;
       switchView(btn.dataset.view);
+    });
+    document.getElementById('modeTabs').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button');
+      if (!btn || !payload) return;
+      const mode = btn.dataset.mode;
+      payload.sessionMode = mode;
+      renderMetrics();
+      const statusEl = document.getElementById('saveStatus');
+      const labels = { off: '官方模式', template: '仅检查点', both: '混合模式' };
+      if (inHost) {
+        const cid = (payload.telemetry && payload.telemetry.conversationId) || 'default';
+        const updated = await callServerTool('app_set_session_mode', { conversationId: cid, mode });
+        if (updated && updated.sessionMode) payload = updated;
+        renderMetrics();
+      }
+      statusEl.textContent = `当前对话已切换：${labels[mode] || mode}`;
+      setTimeout(() => { statusEl.textContent = ''; }, 2000);
     });
     document.getElementById('refreshBtn').addEventListener('click', async () => {
       const fresh = await callServerTool('app_load_state', {});

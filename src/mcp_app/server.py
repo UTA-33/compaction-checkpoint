@@ -29,6 +29,8 @@ KB_DIR = Path(os.environ.get("CHECKPOINT_KB_DIR", r"D:\Documents\AI-Workspace\kn
 BRAIN_DIR = Path(os.environ.get("ANTIGRAVITY_BRAIN_DIR", str(Path.home() / ".gemini" / "antigravity" / "brain")))
 LIBRARY_PATH = KB_DIR / "library.json"
 NOTES_PATH = KB_DIR / "notes" / "接续笔记.md"
+MODES_PATH = KB_DIR / "session_modes.json"
+VALID_MODES = ("off", "template", "both")
 
 STOP_WORDS = {
     "the", "and", "for", "with", "that", "this", "from", "into", "your", "have",
@@ -311,6 +313,36 @@ def read_live_telemetry() -> dict:
         return empty
 
 
+def load_session_modes() -> dict:
+    if not MODES_PATH.exists():
+        return {}
+    try:
+        data = json.loads(MODES_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def get_session_mode(conversation_id: str) -> str:
+    if not conversation_id:
+        return "both"
+    modes = load_session_modes()
+    m = str(modes.get(conversation_id, "both")).strip().lower()
+    return m if m in VALID_MODES else "both"
+
+
+def set_session_mode(conversation_id: str, mode: str) -> str:
+    clean_mode = str(mode or "both").strip().lower()
+    if clean_mode not in VALID_MODES:
+        raise ValueError(f"Invalid mode: {mode}. Must be one of {VALID_MODES}")
+    cid = str(conversation_id or "default").strip() or "default"
+    KB_DIR.mkdir(parents=True, exist_ok=True)
+    modes = load_session_modes()
+    modes[cid] = clean_mode
+    MODES_PATH.write_text(json.dumps(modes, ensure_ascii=False, indent=2), encoding="utf-8")
+    return clean_mode
+
+
 def build_state_payload(query: str = "") -> dict:
     proj = load_project()
     cp_text, render_ms = render_checkpoint(proj, query)
@@ -320,6 +352,8 @@ def build_state_payload(query: str = "") -> dict:
     active_total = len(proj["entries"]) - counts["阴性"]
     progress_pct = round((counts["成立"] / active_total) * 100) if active_total > 0 else 0
     telemetry = read_live_telemetry()
+    conv_id = telemetry.get("conversationId") or "default"
+    session_mode = get_session_mode(conv_id)
     est_cp_tokens = max(1, round(len(cp_text) / 2.2))
     base_ctx = telemetry["latestContextTokens"] if telemetry["latestContextTokens"] > 0 else 12000
     est_saved_pct = max(0.0, round((1 - est_cp_tokens / base_ctx) * 100, 1))
@@ -329,6 +363,7 @@ def build_state_payload(query: str = "") -> dict:
         "libraryPath": str(LIBRARY_PATH),
         "notesPath": str(NOTES_PATH),
         "telemetry": telemetry,
+        "sessionMode": session_mode,
         "stats": {
             "counts": counts,
             "progressPct": progress_pct,
@@ -406,6 +441,20 @@ TOOLS = [
         },
         "_meta": {"ui": {"visibility": ["app"]}},
     },
+    {
+        "name": "app_set_session_mode",
+        "title": "Set Per-Conversation Mode (App)",
+        "description": "App-only tool to switch this conversation between off (official), template (checkpoint only), and both (hybrid).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversationId": {"type": "string"},
+                "mode": {"type": "string", "enum": ["off", "template", "both"]},
+            },
+            "required": ["mode"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
 
 
@@ -451,6 +500,17 @@ def handle_tool(name: str, args: dict) -> dict:
         payload["project"] = saved
         return {
             "content": [{"type": "text", "text": "saved"}],
+            "structuredContent": payload,
+        }
+
+    if name == "app_set_session_mode":
+        tel = read_live_telemetry()
+        cid = args.get("conversationId") or tel.get("conversationId") or "default"
+        new_mode = set_session_mode(cid, args.get("mode", "both"))
+        payload = build_state_payload("")
+        payload["sessionMode"] = new_mode
+        return {
+            "content": [{"type": "text", "text": f"mode={new_mode}"}],
             "structuredContent": payload,
         }
 
