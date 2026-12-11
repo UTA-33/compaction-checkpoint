@@ -251,6 +251,46 @@
     }
     .hidden { display: none !important; }
     .save-status { font-size: 11px; color: var(--ok); }
+    .line-card.drag-over { border-color: #fde047 !important; background: rgba(253, 224, 71, 0.08); }
+    .line-check { width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; margin: 0 4px 0 0; }
+    .modular-bar {
+      border-top: 1px solid var(--border);
+      background: var(--panel);
+      padding: 8px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.18);
+    }
+    .modular-bar .sel-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; }
+    .modular-bar .sel-tag {
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .modular-bar .actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72);
+      display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px;
+    }
+    .modal-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      width: 100%; max-width: 560px; max-height: 82vh; display: flex; flex-direction: column; gap: 10px; padding: 14px;
+    }
+    .timeline-item {
+      border-left: 2px solid var(--accent); padding: 4px 8px; margin-top: 4px;
+      font-size: 11px; background: var(--panel); border-radius: 4px;
+    }
+    .snap-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 6px;
+      font-size: 11px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel);
+    }
   </style>
 </head>
 <body>
@@ -272,6 +312,7 @@
         <button data-view="editor" id="tabEdit" class="narrow-only">编辑/新增</button>
         <button data-view="checkpoint" id="tabCp">检查点</button>
       </div>
+      <button class="btn" id="undoBtn" title="撤销/回滚上一次台账修改">↩ 撤销</button>
       <button class="btn" id="langBtn">EN / 中文</button>
       <button class="btn" id="refreshBtn">刷新</button>
     </div>
@@ -350,7 +391,43 @@
           <button class="btn primary" id="addEntryBtn">+ 保存到知识库</button>
         </div>
       </div>
+
+      <div>
+        <div class="sec-title" id="secAudit">证据导航 · 快照回滚 & L3 归档</div>
+        <div class="box" id="auditBox">
+          <div style="font-size:11.5px;color:var(--muted);">暂无历史快照或 L3 归档</div>
+        </div>
+      </div>
     </section>
+  </div>
+
+  <!-- Pre-execution Confirmation Modal -->
+  <div class="modal-backdrop hidden" id="confirmModal">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong id="confirmTitle" style="font-size:14px;">确认执行主线操作</strong>
+        <span id="confirmMeta" style="font-size:11.5px;color:var(--accent);"></span>
+      </div>
+      <div style="font-size:12px;color:var(--muted);" id="confirmDesc"></div>
+      <pre class="cp" id="confirmPreview" style="max-height:260px;"></pre>
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn" id="confirmCancelBtn">取消</button>
+        <button class="btn primary" id="confirmExecBtn">✅ 确认执行</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phase 2: Modular Workstream ↔ Conversation Orchestration Bar -->
+  <div class="modular-bar hidden" id="modularBar">
+    <div class="sel-pills" id="modularPills"></div>
+    <div class="actions">
+      <input id="modularGoalInput" style="width:170px;" placeholder="可选：本轮聚焦目标..." />
+      <button class="btn primary" id="btnNewChat">🚀 新开对话</button>
+      <button class="btn" id="btnInjectChat">📌 注入当前对话</button>
+      <button class="btn hidden" id="btnRevokeInject" style="color:#fbbf24;">↩ 撤回注入</button>
+      <button class="btn" id="btnCopyBundle">📋 提取复制</button>
+      <button class="btn" id="btnClearSel">清空</button>
+    </div>
   </div>
 
   <script>
@@ -418,6 +495,8 @@
     let activeLine = null;
     let selectedId = null;
     let expandedLines = new Set(); // 点击主线展开/折叠
+    let selectedLines = new Set(); // 模块化多选主线（用于新开/合并/注入对话）
+    let hostCapabilities = {};
     let zoom = 1;
     let panX = 0;
     let panY = 0;
@@ -598,9 +677,12 @@
               </div>
             </div>`
           : '';
-        return `<div class="line-card ${isOpen ? 'active' : ''}" onclick="window.__toggleSidebarLine('${esc(k)}')">
+        return `<div class="line-card ${isOpen ? 'active' : ''}" draggable="true" ondragstart="window.__onLineDragStart(event,'${esc(k)}')" ondragover="window.__onLineDragOver(event)" ondragleave="window.__onLineDragLeave(event)" ondrop="window.__onLineDrop(event,'${esc(k)}')" onclick="window.__toggleSidebarLine('${esc(k)}')">
           <div class="top">
-            <span>${isOpen ? '▾' : '▸'} ${esc(trunc(label, 16))}</span>
+            <span style="display:inline-flex;align-items:center;">
+              <input type="checkbox" class="line-check" ${selectedLines.has(k) ? 'checked' : ''} onclick="event.stopPropagation();window.__toggleSelectLine('${esc(k)}')" title="${isEn ? 'Select for modular chat launch/merge' : '勾选此主线用于新开/合并/注入对话'}" />
+              ${isOpen ? '▾' : '▸'} ${esc(trunc(label, 14))}
+            </span>
             <span style="color:var(--ok)">${pct}%</span>
           </div>
           <div class="sub">
@@ -673,15 +755,20 @@
 
       branches.forEach(b => {
         const bY = b.midY - 20;
-        const strokeCol = b.isExpanded ? '#38bdf8' : '#475569';
+        const isSelLine = selectedLines.has(b.k);
+        const strokeCol = isSelLine ? '#fde047' : (b.isExpanded ? '#38bdf8' : '#475569');
         const arrowIcon = b.isExpanded ? (isEn ? '▾ Collapse' : '▾ 收起') : (isEn ? `▸ Expand (${b.list.length})` : `▸ 展开 (${b.list.length})`);
-        paths.push(`<path d="M ${rootX + 170} ${rootY + 28} C ${rootX + 205} ${rootY + 28}, ${l1X - 40} ${bY + 20}, ${l1X} ${bY + 20}" fill="none" stroke="${b.isExpanded ? '#38bdf8' : '#334155'}" stroke-width="1.8"/>`);
+        paths.push(`<path d="M ${rootX + 170} ${rootY + 28} C ${rootX + 205} ${rootY + 28}, ${l1X - 40} ${bY + 20}, ${l1X} ${bY + 20}" fill="none" stroke="${isSelLine ? '#fde047' : (b.isExpanded ? '#38bdf8' : '#334155')}" stroke-width="1.8"/>`);
         nodes.push(`
           <g class="node-group" onclick="window.__toggleExpand('${esc(b.k)}')">
-            <rect x="${l1X}" y="${bY}" width="205" height="42" rx="8" fill="#111827" stroke="${strokeCol}" stroke-width="${b.isExpanded ? 2 : 1.5}"/>
-            <text x="${l1X + 10}" y="${bY + 17}" fill="#e2e8f0" font-size="12" font-weight="700">${esc(trunc(b.label, 14))}</text>
-            <text x="${l1X + 10}" y="${bY + 33}" fill="#94a3b8" font-size="10.5">L1/${esc(b.k)}</text>
-            <text x="${l1X + 195}" y="${bY + 33}" text-anchor="end" fill="${b.isExpanded ? '#38bdf8' : '#94a3b8'}" font-size="10.5" font-weight="700">${arrowIcon}</text>
+            <rect x="${l1X}" y="${bY}" width="215" height="42" rx="8" fill="#111827" stroke="${strokeCol}" stroke-width="${(isSelLine || b.isExpanded) ? 2 : 1.5}"/>
+            <g onclick="event.stopPropagation();window.__toggleSelectLine('${esc(b.k)}')" style="cursor:pointer;">
+              <rect x="${l1X + 8}" y="${bY + 12}" width="18" height="18" rx="4" fill="${isSelLine ? '#38bdf8' : '#0f172a'}" stroke="#38bdf8" stroke-width="1.3"/>
+              <text x="${l1X + 17}" y="${bY + 25}" text-anchor="middle" fill="${isSelLine ? '#082f49' : '#94a3b8'}" font-size="11" font-weight="800">${isSelLine ? '✓' : '+'}</text>
+            </g>
+            <text x="${l1X + 33}" y="${bY + 17}" fill="#e2e8f0" font-size="12" font-weight="700">${esc(trunc(b.label, 13))}</text>
+            <text x="${l1X + 33}" y="${bY + 33}" fill="#94a3b8" font-size="10.5">L1/${esc(b.k)}</text>
+            <text x="${l1X + 205}" y="${bY + 33}" text-anchor="end" fill="${b.isExpanded ? '#38bdf8' : '#94a3b8'}" font-size="10.5" font-weight="700">${arrowIcon}</text>
           </g>
         `);
 
@@ -722,18 +809,74 @@
         box.innerHTML = `<div style="font-size:12px;color:var(--muted);">点击脑图中的任意 L2 节点即可修改状态、内容或删除（实时落盘保存）。</div>`;
         return;
       }
-      const histLen = Array.isArray(entry.history) ? entry.history.length : 0;
+      const histArr = Array.isArray(entry.history) ? entry.history : [];
+      const isEn = lang === 'en';
+      const timelineHtml = histArr.length
+        ? `<div style="margin-top:6px;"><div style="font-size:11px;color:var(--muted);font-weight:700;">${isEn ? 'Status Change Timeline' : '状态变更时间线'}</div>`
+          + histArr.slice().reverse().map(h => `<div class="timeline-item">
+              <div><strong>${esc(stLabel(h.prevStatus))} → ${esc(stLabel(h.newStatus))}</strong> <span style="color:var(--muted)">${esc((h.at || '').slice(0, 19).replace('T', ' '))}</span></div>
+              ${h.prevEvidence ? `<div style="color:var(--muted);">旧证据: ${esc(trunc(h.prevEvidence, 60))}</div>` : ''}
+            </div>`).join('')
+          + `</div>`
+        : '';
       box.innerHTML = `
-        <div style="font-size:11px;color:var(--muted);">ID: ${esc(entry.id)} · 主线 ${esc(entry.line)} · 来源 ${esc(entry.provenance || 'user')} · 变更历史 ${histLen} 次</div>
-        <select id="editStatus">${['成立','边缘','阴性','未验证'].map(s => `<option value="${s}" ${entry.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+        <div style="font-size:11px;color:var(--muted);">ID: ${esc(entry.id)} · ${isEn ? 'Line' : '主线'} ${esc(entry.line)} · ${isEn ? 'Source' : '来源'} ${esc(entry.provenance || 'user')}</div>
+        <select id="editStatus">${['成立','边缘','阴性','未验证'].map(s => `<option value="${s}" ${entry.status === s ? 'selected' : ''}>${esc(stLabel(s))}</option>`).join('')}</select>
         <input id="editClaim" value="${esc(entry.claim)}" />
-        <input id="editScope" value="${esc(entry.scope || '')}" placeholder="适用条件/边界（阴性结论建议填写）" />
+        <input id="editScope" value="${esc(entry.scope || '')}" placeholder="${isEn ? 'Scope / conditions (recommended for Rejected)' : '适用条件/边界（阴性结论建议填写）'}" />
         <textarea id="editEvidence">${esc(entry.evidence || '')}</textarea>
         <div class="row">
-          <button class="btn primary" style="flex:1" onclick="window.__saveEdit()">保存</button>
-          <button class="btn" style="color:#f87171" onclick="window.__delEdit()">删除</button>
+          <button class="btn primary" style="flex:1" onclick="window.__saveEdit()">${isEn ? 'Save' : '保存'}</button>
+          <button class="btn" style="color:#f87171" onclick="window.__delEdit()">${isEn ? 'Delete' : '删除'}</button>
         </div>
+        ${timelineHtml}
       `;
+    }
+
+    function renderAuditBox() {
+      const box = document.getElementById('auditBox');
+      if (!box || !payload) return;
+      const isEn = lang === 'en';
+      const snaps = Array.isArray(payload.snapshots) ? payload.snapshots : [];
+      const archs = Array.isArray(payload.archives) ? payload.archives : [];
+      const parts = [];
+      if (snaps.length) {
+        parts.push(`<div style="font-size:11px;color:var(--muted);font-weight:700;">${isEn ? 'Rollback Snapshots (1-click restore)' : '可回滚快照（点击一键倒退）'}</div>`
+          + snaps.slice(0, 4).map(s => `<div class="snap-row">
+              <span>${esc((s.createdAt || '').slice(11, 19))} · ${esc(s.reason)} (${s.entries}条)</span>
+              <button class="btn" style="padding:2px 6px;font-size:10.5px;" onclick="window.__rollbackTo('${esc(s.id)}')">${isEn ? 'Restore' : '回滚'}</button>
+            </div>`).join(''));
+      }
+      if (archs.length) {
+        parts.push(`<div style="font-size:11px;color:var(--muted);font-weight:700;margin-top:4px;">${isEn ? 'Recent L3 JSONL Archives (Redacted)' : '最近 L3 归档原文（已脱敏）'}</div>`
+          + archs.slice(0, 3).map(a => `<div class="timeline-item">
+              <div><strong>${esc(a.file)}</strong> (${a.count} msgs)</div>
+              ${(a.preview || []).map(p => `<div style="color:var(--muted);">${esc(p)}</div>`).join('')}
+            </div>`).join(''));
+      }
+      box.innerHTML = parts.length ? parts.join('') : `<div style="font-size:11.5px;color:var(--muted);">${isEn ? 'No snapshots or L3 archives yet.' : '修改台账后将自动生成可回滚快照与 L3 归档记录。'}</div>`;
+    }
+
+    function renderModularBar() {
+      const bar = document.getElementById('modularBar');
+      const pills = document.getElementById('modularPills');
+      const arr = [...selectedLines];
+      if (!arr.length) {
+        bar.classList.add('hidden');
+        return;
+      }
+      bar.classList.remove('hidden');
+      const isEn = lang === 'en';
+      const isMerge = arr.length > 1;
+      pills.innerHTML = `<span style="color:var(--muted);font-weight:600;">${isEn ? (isMerge ? 'Merge:' : 'Selected:') : (isMerge ? '合并主线:' : '已选主线:')}</span>`
+        + arr.map(k => `<span class="sel-tag">${esc(k)}</span>`).join('');
+      document.getElementById('btnNewChat').textContent = isEn
+        ? (isMerge ? '🚀 Merge → New Chat' : '🚀 Start New Chat')
+        : (isMerge ? '🚀 合并开新对话' : '🚀 新开对话');
+      document.getElementById('btnInjectChat').textContent = isEn ? '📌 Attach to Current Chat' : '📌 注入当前对话';
+      document.getElementById('btnCopyBundle').textContent = isEn ? '📋 Extract & Copy' : '📋 提取复制(给别的对话)';
+      document.getElementById('btnClearSel').textContent = isEn ? 'Clear' : '清空';
+      document.getElementById('modularGoalInput').placeholder = isEn ? 'Optional focus goal...' : '可选：本轮聚焦目标...';
     }
 
     function renderAll() {
@@ -741,7 +884,219 @@
       renderSidebar();
       renderMindMap();
       renderEditor();
+      renderAuditBox();
+      renderModularBar();
     }
+
+    function showToast(msg, isErr = false) {
+      const statusEl = document.getElementById('saveStatus');
+      statusEl.style.color = isErr ? '#f87171' : 'var(--ok)';
+      statusEl.textContent = msg;
+      setTimeout(() => { statusEl.textContent = ''; }, 3200);
+    }
+
+    window.__toggleSelectLine = (k) => {
+      if (selectedLines.has(k)) selectedLines.delete(k);
+      else selectedLines.add(k);
+      renderSidebar();
+      renderMindMap();
+      renderModularBar();
+    };
+    let draggedLineKey = null;
+    window.__onLineDragStart = (ev, k) => {
+      draggedLineKey = k;
+      try { ev.dataTransfer.setData('text/plain', k); } catch {}
+    };
+    window.__onLineDragOver = (ev) => {
+      ev.preventDefault();
+      ev.currentTarget.classList.add('drag-over');
+    };
+    window.__onLineDragLeave = (ev) => {
+      ev.currentTarget.classList.remove('drag-over');
+    };
+    window.__onLineDrop = (ev, targetKey) => {
+      ev.preventDefault();
+      ev.currentTarget.classList.remove('drag-over');
+      const srcKey = draggedLineKey || (ev.dataTransfer && ev.dataTransfer.getData('text/plain'));
+      draggedLineKey = null;
+      if (srcKey && targetKey && srcKey !== targetKey) {
+        selectedLines.add(srcKey);
+        selectedLines.add(targetKey);
+        renderSidebar();
+        renderMindMap();
+        renderModularBar();
+        showToast(lang === 'en' ? `Merged ${srcKey} + ${targetKey} — choose action below` : `已拖拽合并 ${srcKey} + ${targetKey}，请在底部选择操作`);
+      }
+    };
+
+    async function copyToClipboardFallback(text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch {}
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    }
+
+    document.getElementById('btnClearSel').addEventListener('click', () => {
+      selectedLines.clear();
+      renderSidebar();
+      renderMindMap();
+      renderModularBar();
+    });
+
+    document.getElementById('btnCopyBundle').addEventListener('click', async () => {
+      const lines = [...selectedLines];
+      if (!lines.length) return;
+      const customGoal = document.getElementById('modularGoalInput').value.trim();
+      const bundle = await callServerTool('app_build_bundle', { lines, mode: 'copy', customGoal });
+      if (bundle && bundle.promptText) {
+        await copyToClipboardFallback(bundle.promptText);
+        showToast(lang === 'en' ? `Copied ${lines.join('+')} (~${bundle.estTokens} est. tok)` : `已复制 ${lines.join('+')} 检查点包 (~${bundle.estTokens} tok)，可粘进任意对话`);
+      }
+    });
+
+    let pendingConfirmAction = null;
+
+    function openConfirmModal({ title, meta, desc, preview, onConfirm }) {
+      pendingConfirmAction = onConfirm;
+      document.getElementById('confirmTitle').textContent = title;
+      document.getElementById('confirmMeta').textContent = meta;
+      document.getElementById('confirmDesc').textContent = desc;
+      document.getElementById('confirmPreview').textContent = preview;
+      document.getElementById('confirmModal').classList.remove('hidden');
+    }
+
+    document.getElementById('confirmCancelBtn').addEventListener('click', () => {
+      pendingConfirmAction = null;
+      document.getElementById('confirmModal').classList.add('hidden');
+    });
+
+    document.getElementById('confirmExecBtn').addEventListener('click', async () => {
+      const fn = pendingConfirmAction;
+      pendingConfirmAction = null;
+      document.getElementById('confirmModal').classList.add('hidden');
+      if (typeof fn === 'function') await fn();
+    });
+
+    window.__rollbackTo = async (snapId) => {
+      if (!inHost) return;
+      const res = await callServerTool('app_rollback_snapshot', snapId ? { snapshotId: snapId } : {});
+      if (res && res.project) {
+        payload = res;
+        selectedId = null;
+        renderAll();
+        const ok = res.rollbackResult && res.rollbackResult.ok;
+        showToast(ok
+          ? (lang === 'en' ? `Rolled back to ${res.rollbackResult.restoredId}` : `已倒退回滚至快照 ${res.rollbackResult.restoredId}`)
+          : (res.rollbackResult && res.rollbackResult.error) || '无可回滚快照', !ok);
+      }
+    };
+
+    document.getElementById('undoBtn').addEventListener('click', () => window.__rollbackTo(null));
+
+    document.getElementById('btnRevokeInject').addEventListener('click', async () => {
+      try {
+        if (hostCapabilities && hostCapabilities.updateModelContext) {
+          await sendRequest('ui/update-model-context', { content: [] });
+          document.getElementById('btnRevokeInject').classList.add('hidden');
+          showToast(lang === 'en' ? 'Revoked attached context pill!' : '已撤回注入当前对话的上下文胶囊！');
+        }
+      } catch (err) {
+        showToast('撤回失败', true);
+      }
+    });
+
+    document.getElementById('btnInjectChat').addEventListener('click', async () => {
+      const lines = [...selectedLines];
+      if (!lines.length) return;
+      const customGoal = document.getElementById('modularGoalInput').value.trim();
+      const bundle = await callServerTool('app_build_bundle', { lines, mode: 'inject', customGoal });
+      if (!bundle || !bundle.promptText) return;
+      const isEn = lang === 'en';
+      openConfirmModal({
+        title: isEn ? `Confirm Attach: ${bundle.title}` : `确认注入当前对话：${bundle.title}`,
+        meta: `~${bundle.estTokens} est. tok · 成立 ${bundle.counts.verified} / 待办 ${bundle.counts.open} / 阴性 ${bundle.counts.rejected}`,
+        desc: isEn ? 'Review the checkpoint bundle below before attaching it. You can revoke it anytime.' : '请确认下方即将注入的检查点内容（注入后可随时一键「↩ 撤回注入」）：',
+        preview: bundle.promptText,
+        onConfirm: async () => {
+          try {
+            if (hostCapabilities && hostCapabilities.updateModelContext) {
+              await sendRequest('ui/update-model-context', {
+                content: [{
+                  type: 'text',
+                  text: bundle.promptText,
+                  _meta: { 'com.google.antigravity/ui': { label: bundle.title } },
+                }],
+              });
+              document.getElementById('btnRevokeInject').classList.remove('hidden');
+              showToast(isEn ? `Attached "${bundle.title}" to your next message!` : `已将「${bundle.title}」胶囊注入当前对话输入框！`);
+            } else if (hostCapabilities && hostCapabilities.message) {
+              await sendRequest('ui/message', {
+                role: 'user',
+                content: { type: 'text', text: bundle.promptText },
+              });
+              showToast(isEn ? `Sent "${bundle.title}" to current conversation!` : `已将「${bundle.title}」发送到当前对话！`);
+            } else {
+              await copyToClipboardFallback(bundle.promptText);
+              showToast(isEn ? 'Global view has no active chat — copied bundle to clipboard!' : '全屏视图无绑定对话，已自动复制到剪贴板！');
+            }
+          } catch (err) {
+            await copyToClipboardFallback(bundle.promptText);
+            showToast(isEn ? 'Fallback: copied bundle to clipboard' : '已降级复制到剪贴板，可直接粘贴使用');
+          }
+        },
+      });
+    });
+
+    document.getElementById('btnNewChat').addEventListener('click', async () => {
+      const lines = [...selectedLines];
+      if (!lines.length) return;
+      const customGoal = document.getElementById('modularGoalInput').value.trim();
+      const bundle = await callServerTool('app_build_bundle', { lines, mode: 'new', customGoal });
+      if (!bundle || !bundle.promptText) return;
+      const isEn = lang === 'en';
+      openConfirmModal({
+        title: isEn ? `Confirm New Chat: ${bundle.title}` : `确认${lines.length > 1 ? '合并' : ''}新开对话：${bundle.title}`,
+        meta: `~${bundle.estTokens} est. tok · 成立 ${bundle.counts.verified} / 待办 ${bundle.counts.open} / 阴性 ${bundle.counts.rejected}`,
+        desc: isEn ? 'Verify the selected workstreams and dead-end constraints before launching a new conversation:' : '请核对即将合并带入新对话的主线结论与阴性禁区，确认无误后再启动：',
+        preview: bundle.promptText,
+        onConfirm: async () => {
+          try {
+            if (hostCapabilities && hostCapabilities.message) {
+              const res = await sendRequest('ui/message', {
+                role: 'user',
+                content: { type: 'text', text: bundle.promptText },
+                _meta: { 'com.google.antigravity/message': { target: 'new' } },
+              });
+              const newId = res && res._meta && res._meta['com.google.antigravity/message'] && res._meta['com.google.antigravity/message'].conversationId;
+              showToast(isEn
+                ? `Started new conversation${newId ? ' (' + newId.slice(0, 8) + ')' : ''}!`
+                : `已用「${lines.join(' + ')}」新开独立对话${newId ? ' (' + newId.slice(0, 8) + ')' : ''}！`);
+              return;
+            }
+            const spawned = await callServerTool('app_spawn_conversation', { lines, customGoal });
+            if (spawned && spawned.ok) {
+              showToast(isEn ? `Started new conversation (${String(spawned.conversationId).slice(0, 8)})!` : `已新开独立对话 (${String(spawned.conversationId).slice(0, 8)})！`);
+              return;
+            }
+          } catch (err) {
+            console.warn('New conversation RPC fallback:', err);
+          }
+          await copyToClipboardFallback(bundle.promptText);
+          showToast(isEn ? 'Copied modular prompt — paste into a New Conversation!' : '已复制主线开场包，新建对话后粘贴即可！');
+        },
+      });
+    });
 
     window.__toggleStatus = (s) => { activeStatus = activeStatus === s ? null : s; renderAll(); };
     window.__toggleLine = (k) => {
@@ -915,6 +1270,7 @@
             protocolVersion: '2026-01-26',
           });
           inHost = true;
+          hostCapabilities = (initRes && initRes.hostCapabilities) || {};
           if (initRes && initRes.hostContext) applyHostStyles(initRes.hostContext);
           postRpc({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
           if (!payload) {

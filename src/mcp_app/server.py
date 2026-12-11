@@ -27,6 +27,7 @@ import os
 import re
 import sys
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,6 +45,7 @@ LIBRARY_PATH = KB_DIR / "library.json"
 NOTES_PATH = KB_DIR / "notes" / "接续笔记.md"
 MODES_PATH = KB_DIR / "session_modes.json"
 TURNS_PATH = KB_DIR / ".checkpoints" / "turns.json"
+SNAPSHOT_DIR = KB_DIR / ".checkpoints" / "snapshots"
 ARCHIVE_DIR = KB_DIR / "archive" / "checkpoints"
 VALID_MODES = ("off", "template", "both")
 
@@ -240,12 +242,120 @@ def load_project() -> dict:
     return {"version": int(data.get("version") or 2), "lines": lines, "entries": cleaned_entries}
 
 
-def save_project(proj: dict) -> dict:
+def create_snapshot(reason: str = "update") -> dict | None:
+    """Save an immutable snapshot of current library.json before mutation for 1-click rollback."""
+    if not LIBRARY_PATH.exists():
+        return None
+    try:
+        ensure_within_root(SNAPSHOT_DIR, KB_DIR)
+        SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        raw_text = LIBRARY_PATH.read_text(encoding="utf-8")
+        snap_id = f"snap-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S-%fZ')}"
+        meta = {
+            "id": snap_id,
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "reason": str(reason or "update")[:80],
+            "project": json.loads(raw_text),
+        }
+        atomic_write_json(SNAPSHOT_DIR / f"{snap_id}.json", meta, allowed_root=KB_DIR)
+        # Keep latest 20 snapshots
+        snaps = sorted(SNAPSHOT_DIR.glob("snap-*.json"), key=lambda p: p.name, reverse=True)
+        for old in snaps[20:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return {"id": snap_id, "createdAt": meta["createdAt"], "reason": meta["reason"]}
+    except Exception:
+        return None
+
+
+def list_snapshots(limit: int = 10) -> list[dict]:
+    if not SNAPSHOT_DIR.exists():
+        return []
+    snaps = sorted(SNAPSHOT_DIR.glob("snap-*.json"), key=lambda p: p.name, reverse=True)[:limit]
+    out = []
+    for p in snaps:
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            proj = d.get("project") or {}
+            out.append({
+                "id": d.get("id") or p.stem,
+                "createdAt": d.get("createdAt") or "",
+                "reason": d.get("reason") or "update",
+                "entries": len(proj.get("entries") or []),
+                "lines": len(proj.get("lines") or {}),
+            })
+        except Exception:
+            continue
+    return out
+
+
+def rollback_snapshot(snapshot_id: str | None = None) -> dict:
+    """Atomically restore library.json from the given snapshot (or most recent snapshot if omitted)."""
+    if not SNAPSHOT_DIR.exists():
+        return {"ok": False, "error": "No snapshots available"}
+    snaps = sorted(SNAPSHOT_DIR.glob("snap-*.json"), key=lambda p: p.name, reverse=True)
+    if not snaps:
+        return {"ok": False, "error": "No snapshots available"}
+    target = None
+    if snapshot_id:
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]", "", str(snapshot_id))
+        cand = SNAPSHOT_DIR / f"{safe_id}.json"
+        if cand.exists():
+            target = cand
+    else:
+        target = snaps[0]
+    if target is None or not target.exists():
+        return {"ok": False, "error": f"Snapshot not found: {snapshot_id}"}
+    ensure_within_root(target, KB_DIR)
+    data = json.loads(target.read_text(encoding="utf-8"))
+    proj = data.get("project")
+    if not isinstance(proj, dict):
+        return {"ok": False, "error": "Invalid snapshot payload"}
+    # Save a pre-rollback snapshot so even rollback itself can be undone
+    create_snapshot(reason=f"pre-rollback:{target.stem}")
+    atomic_write_json(LIBRARY_PATH, proj, allowed_root=KB_DIR)
+    return {"ok": True, "restoredId": target.stem, "reason": data.get("reason", "")}
+
+
+def read_l3_archives(limit: int = 8) -> list[dict]:
+    """Read recent secret-redacted L3 JSONL archive previews for the Evidence Navigator."""
+    if not ARCHIVE_DIR.exists():
+        return []
+    files = sorted(ARCHIVE_DIR.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+    out = []
+    for p in files:
+        try:
+            ensure_within_root(p, KB_DIR)
+            raw_lines = [ln for ln in p.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+            preview = []
+            for ln in raw_lines[:3]:
+                try:
+                    obj = json.loads(ln)
+                    role = obj.get("role", "msg") if isinstance(obj, dict) else "raw"
+                    content = obj.get("content", str(obj)) if isinstance(obj, dict) else str(obj)
+                    preview.append(f"[{role}] {str(content).replace(chr(10), ' ')[:110]}")
+                except Exception:
+                    preview.append(ln[:110])
+            out.append({
+                "file": p.name,
+                "count": len(raw_lines),
+                "bytes": p.stat().st_size,
+                "preview": preview,
+            })
+        except Exception:
+            continue
+    return out
+
+
+def save_project(proj: dict, reason: str = "edit") -> dict:
     # Fail-closed check: if existing library.json is corrupted, refuse to silently overwrite it!
     existing_by_id = {}
     if LIBRARY_PATH.exists():
         prev = load_project()
         existing_by_id = {e["id"]: e for e in prev.get("entries", [])}
+        create_snapshot(reason=reason)
 
     lines = dict(proj.get("lines")) if isinstance(proj.get("lines"), dict) else {}
     raw_entries = proj.get("entries") if isinstance(proj.get("entries"), list) else []
@@ -644,6 +754,106 @@ def read_live_telemetry() -> dict:
         return empty
 
 
+def build_modular_bundle(proj: dict, line_keys: list[str], mode: str = "new", custom_goal: str = "") -> dict:
+    """
+    Build a deterministic, modular checkpoint package for 1 or more selected L1 workstreams.
+    Used for:
+      - Starting a new conversation from 1 line
+      - Merging multiple lines into a new cross-workstream conversation
+      - Extracting & injecting selected line(s) into the current or another conversation
+    """
+    selected = [str(k).strip() for k in (line_keys or []) if str(k).strip() in proj.get("lines", {})]
+    if not selected:
+        selected = list(proj.get("lines", {}).keys())
+
+    labels = [f"{k} ({proj['lines'].get(k, k)})" for k in selected]
+    entries = [e for e in proj.get("entries", []) if e.get("line") in selected]
+
+    verified = [e for e in entries if e["status"] == "成立"]
+    open_items = [e for e in entries if e["status"] in ("边缘", "未验证")]
+    rejected = [e for e in entries if e["status"] == "阴性"]
+
+    header = (
+        f"请基于以下合并主线上下文开展新任务（涉及主线: {', '.join(selected)}）："
+        if len(selected) > 1
+        else f"请基于以下主线检查点继续推进（主线: {selected[0]}）："
+    )
+    if custom_goal.strip():
+        header += f"\n本轮聚焦目标：{custom_goal.strip()}"
+
+    sections = [
+        "### 选定主线 (Selected Workstreams)\n" + "\n".join(f"- {lbl}" for lbl in labels)
+    ]
+    if verified:
+        sections.append(
+            "### 已验证结论 (Verified)\n"
+            + "\n".join(f"- [{e['line']}] {e['claim']}" + (f" (证据: {e['evidence']})" if e.get("evidence") else "") for e in verified)
+        )
+    if open_items:
+        sections.append(
+            "### 待推进 / 边缘项 (Open / Partial)\n"
+            + "\n".join(f"- [{e['line']}][{e['status']}] {e['claim']}" for e in open_items)
+        )
+    if rejected:
+        sections.append(
+            "### 已否决 / 勿重复尝试 (Rejected — Do Not Repeat)\n"
+            + "\n".join(
+                f"- [{e['line']}][阴性] {e['claim']}" + (f" (适用条件: {e['scope']})" if e.get("scope") else "")
+                for e in rejected
+            )
+        )
+
+    summary_block = (
+        f'<compacted-summary source="deterministic-checkpoint" engine="iips" lines="{",".join(selected)}">\n'
+        + "\n\n".join(sections)
+        + "\n</compacted-summary>"
+    )
+    prompt_text = f"{header}\n\n{summary_block}"
+    return {
+        "lines": selected,
+        "title": f"IIPS: {' + '.join(selected)}",
+        "promptText": prompt_text,
+        "summaryBlock": summary_block,
+        "chars": len(prompt_text),
+        "estTokens": max(1, round(len(prompt_text) / 2.2)),
+        "counts": {"verified": len(verified), "open": len(open_items), "rejected": len(rejected)},
+    }
+
+
+def spawn_antigravity_conversation(title: str, prompt_text: str, tags: list[str] | None = None) -> dict:
+    """Fallback server-side ConversationService/CreateConversation call."""
+    ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if not ls_addr or not csrf:
+        return {"ok": False, "error": "ConversationService env vars not available in MCP subprocess"}
+    url = f"http://{ls_addr}/product.v1.ConversationService/CreateConversation"
+    body = {
+        "title": title[:80],
+        "tags": tags or ["iips-checkpoint"],
+        "prompt": [{"text": prompt_text}],
+    }
+    proj_id = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+    if proj_id:
+        body["projectId"] = proj_id
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            conv = data.get("conversation") or {}
+            return {"ok": True, "conversationId": conv.get("id") or conv.get("conversationId") or ""}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def build_state_payload(query: str = "") -> dict:
     proj = load_project()
     turns = load_turns()
@@ -671,6 +881,8 @@ def build_state_payload(query: str = "") -> dict:
         "notesPath": str(NOTES_PATH),
         "telemetry": telemetry,
         "sessionMode": session_mode,
+        "snapshots": list_snapshots(8),
+        "archives": read_l3_archives(6),
         "stats": {
             "counts": counts,
             "progressPct": progress_pct,
@@ -780,6 +992,45 @@ TOOLS = [
         },
         "_meta": {"ui": {"visibility": ["app"]}},
     },
+    {
+        "name": "app_build_bundle",
+        "title": "Build Modular Workstream Bundle (App)",
+        "description": "App-only tool to package 1 or more selected L1 workstreams into a deterministic checkpoint prompt for starting/merging/injecting conversations.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lines": {"type": "array", "items": {"type": "string"}},
+                "mode": {"type": "string", "enum": ["new", "inject", "copy"]},
+                "customGoal": {"type": "string"},
+            },
+            "required": ["lines"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_spawn_conversation",
+        "title": "Spawn New Conversation with Workstream Bundle (App)",
+        "description": "App-only fallback tool to create a new Antigravity conversation seeded with selected workstream checkpoints.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lines": {"type": "array", "items": {"type": "string"}},
+                "customGoal": {"type": "string"},
+            },
+            "required": ["lines"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_rollback_snapshot",
+        "title": "Rollback Ledger Snapshot (App)",
+        "description": "App-only tool to roll back library.json to a previous automatic snapshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"snapshotId": {"type": "string"}},
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
 
 
@@ -840,6 +1091,39 @@ def handle_tool(name: str, args: dict) -> dict:
         payload = build_state_payload("")
         payload["sessionMode"] = new_mode
         return {"content": [{"type": "text", "text": f"mode={new_mode}"}], "structuredContent": payload}
+
+    if name == "app_build_bundle":
+        proj = load_project()
+        bundle = build_modular_bundle(
+            proj,
+            line_keys=args.get("lines") or [],
+            mode=args.get("mode") or "new",
+            custom_goal=args.get("customGoal") or "",
+        )
+        return {"content": [{"type": "text", "text": bundle["promptText"]}], "structuredContent": bundle}
+
+    if name == "app_spawn_conversation":
+        proj = load_project()
+        bundle = build_modular_bundle(
+            proj,
+            line_keys=args.get("lines") or [],
+            mode="new",
+            custom_goal=args.get("customGoal") or "",
+        )
+        spawn = spawn_antigravity_conversation(
+            title=bundle["title"],
+            prompt_text=bundle["promptText"],
+            tags=["iips-checkpoint"] + [f"line:{k}" for k in bundle["lines"][:4]],
+        )
+        return {"content": [{"type": "text", "text": json.dumps({**spawn, "title": bundle["title"]}, ensure_ascii=False)}], "structuredContent": {**spawn, "bundle": bundle}}
+
+    if name == "app_rollback_snapshot":
+        rb = rollback_snapshot(args.get("snapshotId"))
+        payload = build_state_payload("")
+        return {
+            "content": [{"type": "text", "text": json.dumps(rb, ensure_ascii=False)}],
+            "structuredContent": {**payload, "rollbackResult": rb},
+        }
 
     raise ValueError(f"Unknown tool: {name}")
 
