@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.6.0 (2026-12-12) — Modular Mind-Map ↔ Conversation Orchestration, Confirmation & Rollback
+- **Modular Workstream Orchestration (`src/mcp_app/server.py`, `app.html`)**:
+  - Multi-select L1 workstreams via checkboxes (in both Mind-Map SVG nodes and Progress sidebar) or **drag-and-drop L1 card A onto card B** to merge workstreams.
+  - Bottom Modular Action Bar supporting **Start New Chat / Merge → New Chat** (`ui/message` `target: "new"` + `ConversationService` fallback), **Attach to Current Chat** (`ui/update-model-context` pill), and **Extract & Copy** for any other conversation/client.
+- **Pre-Execution Confirmation & Post-Execution Rollback (Undo)**:
+  - Added a confirmation preview modal before merging/launching or attaching context, displaying selected lines, status counts, estimated tokens, and the exact `<compacted-summary>` block.
+  - Added automatic immutable snapshots (`KB_DIR/.checkpoints/snapshots/`) before every ledger write, with 1-click **Undo / Rollback** (`app_rollback_snapshot`) and 1-click **Revoke Attached Pill** (`ui/update-model-context` empty clear).
+- **Evidence Navigator**:
+  - Node editor now displays the full **Status Change Timeline (`history`)**, `provenance`, and `scope`, plus a dedicated panel for **Rollback Snapshots** and **secret-redacted L3 JSONL archive previews**.
+- **6-Generation Empirical Compaction Study (`eval/dsh-6gen-decay-study.md`)**:
+  - Added anonymized multi-generation compaction latency & decay data from real DSH sessions (1 / 4 / 6 compactions) compared side-by-side against IIPS.
+- **Tests**: Expanded `tests/test_server.py` to **11 passing unit & fault-injection tests**.
+
 ## v0.5.1 (2026-12-11) — Credibility Alignment & Storage Hardening
 - **P0 — Documentation & Demo Honesty**:
   - Repositioned the project as a **local-first epistemic ledger & deterministic checkpoint renderer** for MCP-compatible clients and CLI-capable agents.
