@@ -19,6 +19,7 @@ class TestIIPSServer(unittest.TestCase):
             server.NOTES_PATH,
             server.MODES_PATH,
             server.TURNS_PATH,
+            server.SNAPSHOT_DIR,
             server.ARCHIVE_DIR,
         )
         server.KB_DIR = Path(self.tmp.name)
@@ -26,6 +27,7 @@ class TestIIPSServer(unittest.TestCase):
         server.NOTES_PATH = server.KB_DIR / "notes" / "接续笔记.md"
         server.MODES_PATH = server.KB_DIR / "session_modes.json"
         server.TURNS_PATH = server.KB_DIR / ".checkpoints" / "turns.json"
+        server.SNAPSHOT_DIR = server.KB_DIR / ".checkpoints" / "snapshots"
         server.ARCHIVE_DIR = server.KB_DIR / "archive" / "checkpoints"
 
     def tearDown(self):
@@ -35,6 +37,7 @@ class TestIIPSServer(unittest.TestCase):
             server.NOTES_PATH,
             server.MODES_PATH,
             server.TURNS_PATH,
+            server.SNAPSHOT_DIR,
             server.ARCHIVE_DIR,
         ) = self.orig
         self.tmp.cleanup()
@@ -136,6 +139,58 @@ class TestIIPSServer(unittest.TestCase):
         self.assertEqual(server.get_session_mode("conv-B"), "template")
         res = server.handle_tool("app_set_session_mode", {"conversationId": "conv-A", "mode": "both"})
         self.assertEqual(res["structuredContent"]["sessionMode"], "both")
+
+    def test_modular_multi_line_merge_bundle(self):
+        server.save_project({
+            "version": 2,
+            "lines": {"core": "核心", "ui": "脑图", "other": "其他"},
+            "entries": [
+                {"id": "1", "line": "core", "status": "成立", "claim": "核心结论A"},
+                {"id": "2", "line": "ui", "status": "阴性", "claim": "不要用硬编码耗时下限", "scope": "所有演示页"},
+                {"id": "3", "line": "other", "status": "成立", "claim": "不应被选中的其他主线"},
+            ],
+        })
+        res = server.handle_tool("app_build_bundle", {"lines": ["core", "ui"], "customGoal": "合并开发第二期"})
+        bundle = res["structuredContent"]
+        self.assertEqual(bundle["lines"], ["core", "ui"])
+        self.assertIn("核心结论A", bundle["promptText"])
+        self.assertIn("不要用硬编码耗时下限", bundle["promptText"])
+        self.assertIn("合并开发第二期", bundle["promptText"])
+        self.assertNotIn("不应被选中的其他主线", bundle["promptText"])
+
+    def test_automatic_snapshot_and_rollback(self):
+        v1 = server.save_project({
+            "version": 2,
+            "lines": {"core": "核心"},
+            "entries": [{"id": "e1", "line": "core", "status": "成立", "claim": "原始正确结论"}],
+        })
+        self.assertEqual(len(v1["entries"]), 1)
+
+        # Mutate (mistakenly delete e1) -> automatic snapshot of v1 is saved before overwrite
+        v2 = server.save_project({"version": 2, "lines": {"core": "核心"}, "entries": []})
+        self.assertEqual(len(v2["entries"]), 0)
+        snaps = server.list_snapshots()
+        self.assertGreaterEqual(len(snaps), 1)
+
+        # Roll back to latest snapshot -> e1 is restored!
+        rb = server.handle_tool("app_rollback_snapshot", {})
+        self.assertTrue(rb["structuredContent"]["rollbackResult"]["ok"])
+        restored = server.load_project()
+        self.assertEqual(len(restored["entries"]), 1)
+        self.assertEqual(restored["entries"][0]["claim"], "原始正确结论")
+
+    def test_read_l3_archives_preview(self):
+        server.consolidate_turn(
+            session_id="arch-1",
+            line="core",
+            user_message="归档预览测试 sk-1234567890abcdef12345678",
+            assistant_message="完成归档",
+        )
+        archs = server.read_l3_archives(limit=5)
+        self.assertGreaterEqual(len(archs), 1)
+        joined = " ".join(archs[0]["preview"])
+        self.assertIn("[REDACTED_API_KEY]", joined)
+        self.assertNotIn("sk-1234567890abcdef12345678", joined)
 
 
 if __name__ == "__main__":
