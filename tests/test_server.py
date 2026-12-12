@@ -192,6 +192,30 @@ class TestIIPSServer(unittest.TestCase):
         self.assertIn("[REDACTED_API_KEY]", joined)
         self.assertNotIn("sk-1234567890abcdef12345678", joined)
 
+    def test_add_conversation_creates_c1_node_and_initial_l1_line(self):
+        server.save_project(server.default_project())
+        res = server.handle_tool("app_add_conversation", {
+            "conversationId": "conv9988",
+            "title": "配置 cua-driver 新对话",
+        })
+        added = res["structuredContent"]["addedConversation"]
+        self.assertEqual(added["id"], "conv9988")
+        proj = server.load_project()
+        self.assertIn("conv9988", proj["conversations"])
+        self.assertIn(added["lineKey"], proj["lines"])
+        self.assertIn(added["lineKey"], proj["conversations"]["conv9988"]["lines"])
+
+        # Rename & remove conversation cleanly
+        ren = server.handle_tool("app_rename_conversation", {"conversationId": "conv9988", "title": "重命名后的对话"})
+        self.assertTrue(ren["structuredContent"]["renameResult"]["ok"])
+        self.assertEqual(server.load_project()["conversations"]["conv9988"]["title"], "重命名后的对话")
+
+        rem = server.handle_tool("app_remove_conversation", {"conversationId": "conv9988"})
+        self.assertTrue(rem["structuredContent"]["removeResult"]["ok"])
+        proj_after = server.load_project()
+        self.assertNotIn("conv9988", proj_after["conversations"])
+        self.assertNotIn(added["lineKey"], proj_after["lines"])
+
 
 if __name__ == "__main__":
     unittest.main()
