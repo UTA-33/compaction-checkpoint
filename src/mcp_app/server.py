@@ -914,10 +914,128 @@ def spawn_antigravity_conversation(title: str, prompt_text: str, tags: list[str]
         return {"ok": False, "error": str(exc)}
 
 
+def fetch_antigravity_conversation_titles() -> dict[str, str]:
+    """Query local Antigravity ConversationService/ListConversations for real user-visible titles (0 LLM calls)."""
+    ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if not ls_addr or not csrf:
+        return {}
+    url = f"http://{ls_addr}/product.v1.ConversationService/ListConversations"
+    req = urllib.request.Request(
+        url,
+        data=b'{"pageSize": 50, "includeArchived": false}',
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        mapping: dict[str, str] = {}
+        for c in data.get("conversations") or []:
+            fid = str(c.get("id") or "").strip()
+            if not fid:
+                continue
+            ann = c.get("annotations") or {}
+            st = c.get("state") or {}
+            t = str(ann.get("title") or st.get("summary") or "").strip()
+            if t:
+                mapping[fid] = t[:50]
+                mapping[fid[:8]] = t[:50]
+        return mapping
+    except Exception:
+        return {}
+
+
+def _find_transcript_for_conv(conv_id: str) -> Path | None:
+    if not BRAIN_DIR.exists() or not conv_id:
+        return None
+    direct = BRAIN_DIR / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    if direct.exists():
+        return direct
+    for p in BRAIN_DIR.glob(f"{conv_id}*/.system_generated/logs/transcript.jsonl"):
+        return p
+    return None
+
+
+def inspect_conversation_transcript(transcript_path: Path) -> dict:
+    """Pure local 0-cost parser for one conversation's transcript.jsonl + brain markdown artifacts."""
+    full_id = transcript_path.parent.parent.parent.name
+    short_id = full_id[:8]
+    turns = 0
+    steps = 0
+    latest_ctx = 0
+    has_user_request_tag = False
+    first_prompt = ""
+    milestones = []
+
+    try:
+        with transcript_path.open("r", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                s = ln.strip()
+                if not s:
+                    continue
+                try:
+                    rec = json.loads(s)
+                except Exception:
+                    continue
+                rtype = rec.get("type")
+                if rtype == "USER_INPUT" and rec.get("source") == "USER_EXPLICIT":
+                    raw_c = str(rec.get("content") or "")
+                    if "<USER_REQUEST>" in raw_c:
+                        has_user_request_tag = True
+                    turns += 1
+                    m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw_c, re.S)
+                    clean = (m.group(1) if m else raw_c).strip()
+                    clean = re.sub(r"[#`*]+", "", clean)
+                    clean = re.sub(r"\s+", " ", clean).strip()
+                    if clean and not first_prompt:
+                        first_prompt = clean[:42]
+                    # Keep substantive user milestones (skip tiny acks like "继续"/"好了"/"ok")
+                    if len(clean) >= 10 and not clean.startswith("/"):
+                        milestones.append({
+                            "turnIndex": turns,
+                            "text": clean[:120],
+                        })
+                elif rtype == "PLANNER_RESPONSE":
+                    steps += 1
+                    ctx = int(rec.get("input_tokens") or 0) + int(rec.get("cache_read_tokens") or 0)
+                    if ctx > 0:
+                        latest_ctx = ctx
+    except Exception:
+        pass
+
+    brain_folder = transcript_path.parent.parent.parent
+    artifacts = []
+    try:
+        for md in sorted(brain_folder.glob("*.md"), key=lambda x: x.stat().st_mtime, reverse=True)[:6]:
+            artifacts.append(md.name)
+    except Exception:
+        pass
+
+    return {
+        "id": short_id,
+        "fullId": full_id,
+        "userTurns": turns,
+        "modelSteps": steps,
+        "latestContextTokens": latest_ctx,
+        "hasUserRequestTag": has_user_request_tag,
+        "firstPrompt": first_prompt,
+        "milestones": milestones,
+        "artifacts": artifacts,
+        "updatedAt": datetime.fromtimestamp(transcript_path.stat().st_mtime, tz=timezone.utc).isoformat()
+        if transcript_path.exists() else "",
+    }
+
+
 def list_local_conversations(proj: dict, limit: int = 12) -> list[dict]:
-    """Pure local 0-cost scan of recent Antigravity conversations under BRAIN_DIR."""
+    """Pure local 0-cost scan of recent Antigravity conversations under BRAIN_DIR (with real titles if available)."""
     if not BRAIN_DIR.exists():
         return []
+    real_titles = fetch_antigravity_conversation_titles()
     candidates = sorted(
         BRAIN_DIR.glob("*/.system_generated/logs/transcript.jsonl"),
         key=lambda p: p.stat().st_mtime,
@@ -926,58 +1044,139 @@ def list_local_conversations(proj: dict, limit: int = 12) -> list[dict]:
     existing_convs = proj.get("conversations") or {}
     out = []
     for p in candidates:
-        full_id = p.parent.parent.parent.name
-        short_id = full_id[:8]
-        title = ""
-        turns = 0
-        has_user_request_tag = False
-        try:
-            with p.open("r", encoding="utf-8", errors="replace") as f:
-                for ln in f:
-                    s = ln.strip()
-                    if not s:
-                        continue
-                    try:
-                        rec = json.loads(s)
-                    except Exception:
-                        continue
-                    if rec.get("type") == "USER_INPUT" and rec.get("source") == "USER_EXPLICIT":
-                        raw_c = str(rec.get("content") or "")
-                        if "<USER_REQUEST>" in raw_c:
-                            has_user_request_tag = True
-                        turns += 1
-                        if not title:
-                            m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw_c, re.S)
-                            clean = (m.group(1) if m else raw_c).strip()
-                            clean = re.sub(r"[#`*]+", "", clean)
-                            clean = re.sub(r"\s+", " ", clean).strip()
-                            title = clean[:38]
-        except Exception:
+        info = inspect_conversation_transcript(p)
+        if info["userTurns"] == 0 or not info["hasUserRequestTag"]:
             continue
-        # Skip subagent transcripts and empty sessions (0 explicit user requests)
-        if turns == 0 or not has_user_request_tag:
-            continue
+        short_id = info["id"]
+        full_id = info["fullId"]
+        real_t = real_titles.get(full_id) or real_titles.get(short_id) or info["firstPrompt"] or f"Conversation {short_id}"
         out.append({
             "id": short_id,
             "fullId": full_id,
-            "title": title or f"Conversation {short_id}",
-            "userTurns": turns,
-            "updatedAt": datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc).isoformat(),
+            "title": real_t,
+            "userTurns": info["userTurns"],
+            "modelSteps": info["modelSteps"],
+            "latestContextTokens": info["latestContextTokens"],
+            "updatedAt": info["updatedAt"],
             "inMindMap": (short_id in existing_convs) or (full_id in existing_convs),
         })
     return out
 
 
+def sync_conversation_from_transcript(conv_id: str, title_override: str = "") -> dict:
+    """
+    Deterministically sync a C1 conversation's real title, turn milestones, and artifacts from transcript.jsonl
+    (0 LLM calls). Auto-extracted turn milestones are strictly tagged recordType='turn_observation' and
+    status='未验证' (never auto-promoted to verified).
+    """
+    proj = load_project()
+    cid = str(conv_id or "").strip()
+    convs = dict(proj.get("conversations") or {})
+    if cid not in convs:
+        return {"ok": False, "error": f"Conversation not found in mind-map: {cid}", "project": proj}
+
+    tp = _find_transcript_for_conv(cid)
+    if tp is None or not tp.exists():
+        return {"ok": False, "error": f"No local transcript found for conversation: {cid}", "project": proj}
+
+    info = inspect_conversation_transcript(tp)
+    real_titles = fetch_antigravity_conversation_titles()
+    discovered_title = (title_override or real_titles.get(info["fullId"]) or real_titles.get(cid) or "").strip()
+    if discovered_title:
+        convs[cid]["title"] = discovered_title[:50]
+
+    lines = dict(proj.get("lines") or {})
+    entries = list(proj.get("entries") or [])
+    existing_ids = {e.get("id") for e in entries}
+    conv_lines = list(convs[cid].get("lines") or [])
+
+    # Ensure a primary workstream line for synced milestones
+    sync_line_key = conv_lines[0] if conv_lines else f"c-{cid[:6]}-1"
+    if sync_line_key not in lines:
+        lines[sync_line_key] = f"{convs[cid]['title'][:14]} · 推进记录"
+    elif "· 主线 1" in str(lines.get(sync_line_key, "")):
+        lines[sync_line_key] = f"{convs[cid]['title'][:14]} · 推进记录"
+    if sync_line_key not in conv_lines:
+        conv_lines.append(sync_line_key)
+
+    added_count = 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    # Add up to 10 most recent substantive turn milestones (deduplicated by stable turn ID)
+    for ms in info["milestones"][-10:]:
+        eid = f"sync-{cid[:8]}-t{ms['turnIndex']}"
+        if eid in existing_ids:
+            continue
+        entries.append({
+            "id": eid,
+            "line": sync_line_key,
+            "recordType": "turn_observation",
+            "status": "未验证",
+            "verificationStatus": "unverified",
+            "provenance": "auto-sync",
+            "claim": ms["text"],
+            "evidence": f"第 {ms['turnIndex']} 轮 · 自动提取自本地对话日志 ({info['userTurns']}轮/{info['modelSteps']}步)",
+            "scope": "",
+            "updatedAt": now_iso,
+            "history": [],
+        })
+        existing_ids.add(eid)
+        added_count += 1
+
+    # If the conversation has brain markdown artifacts, group them into a dedicated sub-branch
+    if info["artifacts"]:
+        art_line_key = f"c-{cid[:6]}-docs"
+        if art_line_key not in lines:
+            lines[art_line_key] = f"{convs[cid]['title'][:12]} · 产出文档"
+        if art_line_key not in conv_lines:
+            conv_lines.append(art_line_key)
+        for idx, fname in enumerate(info["artifacts"], start=1):
+            eid = f"sync-{cid[:8]}-doc-{idx}"
+            if eid in existing_ids:
+                continue
+            entries.append({
+                "id": eid,
+                "line": art_line_key,
+                "recordType": "turn_observation",
+                "status": "未验证",
+                "verificationStatus": "unverified",
+                "provenance": "auto-sync",
+                "claim": f"文档产出：{fname}",
+                "evidence": f"brain/{info['fullId']}/{fname}",
+                "scope": "",
+                "updatedAt": now_iso,
+                "history": [],
+            })
+            existing_ids.add(eid)
+            added_count += 1
+
+    convs[cid]["lines"] = conv_lines
+    proj["conversations"] = convs
+    proj["lines"] = lines
+    proj["entries"] = entries
+    saved = save_project(proj, reason=f"sync-conv:{cid}")
+    return {
+        "ok": True,
+        "conversationId": cid,
+        "title": convs[cid]["title"],
+        "addedEntries": added_count,
+        "userTurns": info["userTurns"],
+        "modelSteps": info["modelSteps"],
+        "latestContextTokens": info["latestContextTokens"],
+        "project": saved,
+    }
+
+
 def add_conversation_to_mindmap(conv_id: str, title: str = "", initial_line_label: str = "") -> dict:
-    """Attach a local Antigravity conversation as a C1 node in library.json with an initial L1 workstream."""
+    """Attach a local Antigravity conversation as a C1 node in library.json and auto-sync its transcript milestones."""
     proj = load_project()
     cid = re.sub(r"[^A-Za-z0-9_-]", "", str(conv_id or ""))[:16] or f"conv-{int(time.time())}"
-    clean_title = str(title or f"对话 {cid}").strip()[:50]
+    real_titles = fetch_antigravity_conversation_titles()
+    resolved_title = str(real_titles.get(cid) or title or f"对话 {cid}").strip()[:50]
     convs = dict(proj.get("conversations") or {})
     lines = dict(proj.get("lines") or {})
 
     if cid in convs:
-        convs[cid]["title"] = clean_title or convs[cid]["title"]
+        convs[cid]["title"] = resolved_title or convs[cid]["title"]
         line_key = convs[cid]["lines"][0] if convs[cid]["lines"] else None
     else:
         line_key = f"c-{cid[:6]}-1"
@@ -985,17 +1184,27 @@ def add_conversation_to_mindmap(conv_id: str, title: str = "", initial_line_labe
         while line_key in lines:
             suffix += 1
             line_key = f"c-{cid[:6]}-{suffix}"
-        lines[line_key] = str(initial_line_label or f"{clean_title[:14]} · 主线 1").strip()
+        lines[line_key] = str(initial_line_label or f"{resolved_title[:14]} · 推进记录").strip()
         convs[cid] = {
             "id": cid,
-            "title": clean_title,
+            "title": resolved_title,
             "lines": [line_key],
         }
 
     proj["conversations"] = convs
     proj["lines"] = lines
     saved = save_project(proj, reason=f"add-conv:{cid}")
-    return {"ok": True, "conversationId": cid, "lineKey": line_key, "project": saved}
+    # Auto-sync substantive turns & artifacts (0 LLM calls) if local transcript exists
+    sync_res = sync_conversation_from_transcript(cid, title_override=resolved_title)
+    if sync_res.get("ok"):
+        saved = sync_res["project"]
+    return {
+        "ok": True,
+        "conversationId": cid,
+        "lineKey": line_key,
+        "addedEntries": sync_res.get("addedEntries", 0) if sync_res.get("ok") else 0,
+        "project": saved,
+    }
 
 
 def remove_conversation_from_mindmap(conv_id: str) -> dict:
@@ -1062,6 +1271,17 @@ def build_state_payload(query: str = "") -> dict:
     if telemetry["latestContextTokens"] > 0:
         size_ratio_pct = round((est_cp_tokens / telemetry["latestContextTokens"]) * 100.0, 2)
 
+    local_convs = list_local_conversations(proj, 12)
+    conv_stats: dict[str, dict] = {}
+    for lc in local_convs:
+        st_obj = {
+            "userTurns": lc["userTurns"],
+            "modelSteps": lc["modelSteps"],
+            "latestContextTokens": lc["latestContextTokens"],
+        }
+        conv_stats[lc["id"]] = st_obj
+        conv_stats[lc["fullId"]] = st_obj
+
     return {
         "mode": "live",
         "project": proj,
@@ -1070,7 +1290,8 @@ def build_state_payload(query: str = "") -> dict:
         "notesPath": str(NOTES_PATH),
         "telemetry": telemetry,
         "sessionMode": session_mode,
-        "localConversations": list_local_conversations(proj, 12),
+        "localConversations": local_convs,
+        "convStats": conv_stats,
         "snapshots": list_snapshots(8),
         "archives": read_l3_archives(6),
         "stats": {
@@ -1261,6 +1482,19 @@ TOOLS = [
         },
         "_meta": {"ui": {"visibility": ["app"]}},
     },
+    {
+        "name": "app_sync_conversation",
+        "title": "Sync Conversation Turns to Mind-Map (App)",
+        "description": "App-only tool to deterministically extract new user milestones and artifacts from a local conversation transcript (0 LLM calls, unverified turn_observations).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversationId": {"type": "string"},
+            },
+            "required": ["conversationId"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
 
 
@@ -1381,6 +1615,14 @@ def handle_tool(name: str, args: dict) -> dict:
         return {
             "content": [{"type": "text", "text": json.dumps({"ok": res["ok"], "error": res.get("error")}, ensure_ascii=False)}],
             "structuredContent": {**payload, "renameResult": {"ok": res["ok"], "error": res.get("error")}},
+        }
+
+    if name == "app_sync_conversation":
+        res = sync_conversation_from_transcript(args.get("conversationId") or "")
+        payload = build_state_payload("")
+        return {
+            "content": [{"type": "text", "text": json.dumps({"ok": res["ok"], "addedEntries": res.get("addedEntries", 0), "error": res.get("error")}, ensure_ascii=False)}],
+            "structuredContent": {**payload, "syncResult": {"ok": res["ok"], "addedEntries": res.get("addedEntries", 0), "error": res.get("error")}},
         }
 
     raise ValueError(f"Unknown tool: {name}")
