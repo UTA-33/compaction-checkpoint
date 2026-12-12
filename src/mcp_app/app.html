@@ -291,6 +291,19 @@
       display: flex; justify-content: space-between; align-items: center; gap: 6px;
       font-size: 11px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel);
     }
+    .ctx-menu {
+      position: fixed; z-index: 80; min-width: 158px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); padding: 4px;
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .ctx-menu button {
+      background: transparent; border: none; color: var(--text); text-align: left;
+      padding: 6px 10px; border-radius: 5px; font-size: 12px; cursor: pointer;
+    }
+    .ctx-menu button:hover { background: var(--panel-2); color: var(--accent); }
+    .ctx-menu button.danger:hover { background: rgba(239, 68, 68, 0.15); color: #f87171; }
+    .ctx-menu hr { border: none; border-top: 1px solid var(--border); margin: 2px 0; }
   </style>
 </head>
 <body>
@@ -339,8 +352,13 @@
         <div id="lineList"></div>
       </div>
       <div>
+        <div class="sec-title" id="secConvs">本地对话 · 一键加入脑图</div>
+        <div id="localConvList" style="display:flex;flex-direction:column;gap:5px;"></div>
+      </div>
+      <div>
         <div class="sec-title" id="secNewLine">新增主线</div>
         <div class="box">
+          <select id="newLineConvSelect"></select>
           <input id="newLineKey" placeholder="主线代号 (如 exp2)" />
           <input id="newLineName" placeholder="主线名称" />
           <button class="btn" id="addLineBtn">+ 添加主线</button>
@@ -416,6 +434,21 @@
       </div>
     </div>
   </div>
+
+  <!-- Inline Rename / Quick Input Modal (iframe-safe, never blocked like window.prompt) -->
+  <div class="modal-backdrop hidden" id="renameModal">
+    <div class="modal-card" style="max-width:380px;">
+      <strong id="renameTitle" style="font-size:14px;">重命名</strong>
+      <input id="renameInput" placeholder="输入新名称..." />
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn" id="renameCancelBtn">取消</button>
+        <button class="btn primary" id="renameOkBtn">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right-Click Context Menu for Mind-Map Nodes -->
+  <div class="ctx-menu hidden" id="ctxMenu"></div>
 
   <!-- Phase 2: Modular Workstream ↔ Conversation Orchestration Bar -->
   <div class="modular-bar hidden" id="modularBar">
@@ -494,7 +527,8 @@
     let activeStatus = null;
     let activeLine = null;
     let selectedId = null;
-    let expandedLines = new Set(); // 点击主线展开/折叠
+    let expandedConvs = new Set(); // 点击 C1 对话节点展开/折叠
+    let expandedLines = new Set(); // 点击 L1 主线展开/折叠
     let selectedLines = new Set(); // 模块化多选主线（用于新开/合并/注入对话）
     let hostCapabilities = {};
     let zoom = 1;
@@ -677,11 +711,12 @@
               </div>
             </div>`
           : '';
-        return `<div class="line-card ${isOpen ? 'active' : ''}" draggable="true" ondragstart="window.__onLineDragStart(event,'${esc(k)}')" ondragover="window.__onLineDragOver(event)" ondragleave="window.__onLineDragLeave(event)" ondrop="window.__onLineDrop(event,'${esc(k)}')" onclick="window.__toggleSidebarLine('${esc(k)}')">
+        const isSel = selectedLines.has(k);
+        return `<div class="line-card ${isOpen ? 'active' : ''}" onclick="window.__toggleSidebarLine('${esc(k)}')">
           <div class="top">
-            <span style="display:inline-flex;align-items:center;">
-              <input type="checkbox" class="line-check" ${selectedLines.has(k) ? 'checked' : ''} onclick="event.stopPropagation();window.__toggleSelectLine('${esc(k)}')" title="${isEn ? 'Select for modular chat launch/merge' : '勾选此主线用于新开/合并/注入对话'}" />
-              ${isOpen ? '▾' : '▸'} ${esc(trunc(label, 14))}
+            <span style="display:inline-flex;align-items:center;gap:4px;">
+              <button class="btn ${isSel ? 'primary' : ''}" style="padding:1px 6px;font-size:10px;" onclick="event.stopPropagation();window.__toggleSelectLine('${esc(k)}')" title="${isEn ? 'Select for modular chat launch/merge' : '勾选此主线用于新开/合并/注入对话'}">${isSel ? (isEn ? '✓ Selected' : '✓ 已选') : (isEn ? '+ Select' : '+ 选中')}</button>
+              <span>${isOpen ? '▾' : '▸'} ${esc(trunc(label, 13))}</span>
             </span>
             <span style="color:var(--ok)">${pct}%</span>
           </div>
@@ -696,8 +731,44 @@
 
       const sel = document.getElementById('addLineSelect');
       const prev = sel.value;
-      sel.innerHTML = Object.entries(proj.lines).map(([k, v]) => `<option value="${esc(k)}">${esc(k)}</option>`).join('');
+      sel.innerHTML = Object.entries(proj.lines).map(([k, v]) => `<option value="${esc(k)}">${esc(trunc(v || k, 20))}</option>`).join('');
       if (prev && proj.lines[prev]) sel.value = prev;
+
+      const convs = proj.conversations || {};
+      const convSel = document.getElementById('newLineConvSelect');
+      if (convSel) {
+        const prevC = convSel.value;
+        convSel.innerHTML = Object.entries(convs).map(([cid, c]) => `<option value="${esc(cid)}">💬 ${esc(trunc(c.title || cid, 18))}</option>`).join('');
+        if (prevC && convs[prevC]) convSel.value = prevC;
+      }
+
+      const localConvs = Array.isArray(payload.localConversations) ? payload.localConversations : [];
+      const convListEl = document.getElementById('localConvList');
+      if (convListEl) {
+        const inMapEntries = Object.entries(convs);
+        const inMapHtml = inMapEntries.map(([cid, c]) => `<div class="snap-row">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(c.title)}">💬 ${esc(trunc(c.title, 18))}</div>
+            <div style="font-size:10px;color:var(--muted);">${(c.lines || []).length} ${isEn ? 'workstreams' : '条主线'}</div>
+          </div>
+          <div style="display:flex;gap:3px;flex-shrink:0;">
+            <button class="btn" style="padding:2px 5px;font-size:10px;" onclick="window.__renameConv('${esc(cid)}','${esc(c.title).replace(/'/g, '')}')">✏</button>
+            ${inMapEntries.length > 1 ? `<button class="btn" style="padding:2px 5px;font-size:10px;color:#f87171;" onclick="window.__removeConv('${esc(cid)}')">🗑</button>` : ''}
+          </div>
+        </div>`).join('');
+
+        const notAdded = localConvs.filter(c => !c.inMindMap).slice(0, 5);
+        const availHtml = notAdded.map(c => `<div class="snap-row">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(c.title)}">📄 ${esc(trunc(c.title, 18))}</div>
+            <div style="font-size:10px;color:var(--muted);">${c.userTurns} ${isEn ? 'turns' : '轮对话'}</div>
+          </div>
+          <button class="btn primary" style="padding:2px 7px;font-size:10.5px;white-space:nowrap;" onclick="window.__addConvToMap('${esc(c.id)}','${esc(c.title).replace(/'/g, '')}')">+ ${isEn ? 'Add' : '加入'}</button>
+        </div>`).join('');
+
+        convListEl.innerHTML = inMapHtml
+          + (availHtml ? `<div style="font-size:10px;color:var(--muted);margin-top:4px;">${isEn ? 'Other local chats' : '未加入的本地对话'}</div>` + availHtml : '');
+      }
     }
 
     function applyTransform() {
@@ -712,84 +783,128 @@
       const proj = payload.project;
       const svg = document.getElementById('mindmap');
       const qTokens = document.getElementById('searchInput').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const isEn = lang === 'en';
 
-      const lineKeys = Object.keys(proj.lines).filter(k => !activeLine || activeLine === k);
+      const convMap = proj.conversations || {};
+      const convIds = Object.keys(convMap);
+      if (convIds.length && expandedConvs.size === 0) {
+        expandedConvs.add(convIds[0]); // 默认展开第一个主对话
+      }
+
       const entries = proj.entries.filter(e => (!activeLine || e.line === activeLine) && (!activeStatus || e.status === activeStatus));
       const byLine = {};
-      lineKeys.forEach(k => byLine[k] = []);
+      Object.keys(proj.lines).forEach(k => byLine[k] = []);
       entries.forEach(e => { (byLine[e.line] = byLine[e.line] || []).push(e); });
 
-      const leafGap = 48, groupGap = 24;
-      let y = 36;
-      const branches = [];
-      lineKeys.forEach(k => {
-        const list = byLine[k] || [];
-        const hasSearchMatch = qTokens.length > 0 && list.some(item => {
+      const leafGap = 46, lineGap = 16, convGap = 28;
+      let y = 32;
+      const convLayouts = [];
+
+      convIds.forEach(cid => {
+        const cObj = convMap[cid];
+        const cLines = (cObj.lines || []).filter(k => k in proj.lines && (!activeLine || activeLine === k));
+        const hasConvMatch = qTokens.length > 0 && cLines.some(k => (byLine[k] || []).some(item => {
           const hay = `${item.claim} ${item.evidence || ''} ${item.line} ${item.status}`.toLowerCase();
           return qTokens.some(t => hay.includes(t));
-        });
-        const isExpanded = expandedLines.has(k) || hasSearchMatch || activeLine === k;
-        const visibleCount = isExpanded ? Math.max(1, list.length) : 1;
-        const h = visibleCount * leafGap;
-        branches.push({ k, label: proj.lines[k] || k, list, isExpanded, startY: y, midY: y + h / 2 });
-        y += h + groupGap;
+        }));
+        const isConvExpanded = expandedConvs.has(cid) || hasConvMatch || (activeLine && cLines.includes(activeLine));
+        const convStartY = y;
+        const branches = [];
+
+        if (isConvExpanded && cLines.length > 0) {
+          cLines.forEach(k => {
+            const list = byLine[k] || [];
+            const hasLineMatch = qTokens.length > 0 && list.some(item => {
+              const hay = `${item.claim} ${item.evidence || ''} ${item.line} ${item.status}`.toLowerCase();
+              return qTokens.some(t => hay.includes(t));
+            });
+            const isLineExpanded = expandedLines.has(k) || hasLineMatch || activeLine === k;
+            const visibleCount = isLineExpanded ? Math.max(1, list.length) : 1;
+            const h = visibleCount * leafGap;
+            branches.push({ k, label: proj.lines[k] || k, list, isExpanded: isLineExpanded, startY: y, midY: y + h / 2 });
+            y += h + lineGap;
+          });
+          y = Math.max(y - lineGap, convStartY + leafGap);
+        } else {
+          y += leafGap;
+        }
+
+        const convMidY = (convStartY + y) / 2;
+        convLayouts.push({ cid, title: cObj.title || cid, lineCount: cLines.length, isExpanded: isConvExpanded, branches, midY: convMidY });
+        y += convGap;
       });
 
-      const totalH = Math.max(460, y + 40);
-      const totalW = 920;
-      const rootX = 24, rootY = totalH / 2 - 28;
-      const l1X = 235, l2X = 485;
+      const totalH = Math.max(480, y + 36);
+      const totalW = 1140;
+      const rootX = 18, rootY = totalH / 2 - 28;
+      const c1X = 210, l1X = 455, l2X = 710;
 
       const paths = [];
       const nodes = [];
       let matches = 0;
 
-      const isEn = lang === 'en';
       nodes.push(`
         <g class="node-group">
-          <rect x="${rootX}" y="${rootY}" width="170" height="56" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>
+          <rect x="${rootX}" y="${rootY}" width="162" height="56" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>
           <text x="${rootX + 12}" y="${rootY + 22}" fill="#38bdf8" font-size="11" font-weight="700">${isEn ? 'L0 Knowledge Base' : 'L0 个人知识库'}</text>
-          <text x="${rootX + 12}" y="${rootY + 42}" fill="#f8fafc" font-size="12.5" font-weight="700">${isEn ? `Progress ${payload.stats.progressPct}% · ${proj.entries.length} items` : `进度 ${payload.stats.progressPct}% · ${proj.entries.length} 条`}</text>
+          <text x="${rootX + 12}" y="${rootY + 42}" fill="#f8fafc" font-size="12" font-weight="700">${isEn ? `${convIds.length} chats · ${payload.stats.progressPct}%` : `${convIds.length} 对话 · 进度 ${payload.stats.progressPct}%`}</text>
         </g>
       `);
 
-      branches.forEach(b => {
-        const bY = b.midY - 20;
-        const isSelLine = selectedLines.has(b.k);
-        const strokeCol = isSelLine ? '#fde047' : (b.isExpanded ? '#38bdf8' : '#475569');
-        const arrowIcon = b.isExpanded ? (isEn ? '▾ Collapse' : '▾ 收起') : (isEn ? `▸ Expand (${b.list.length})` : `▸ 展开 (${b.list.length})`);
-        paths.push(`<path d="M ${rootX + 170} ${rootY + 28} C ${rootX + 205} ${rootY + 28}, ${l1X - 40} ${bY + 20}, ${l1X} ${bY + 20}" fill="none" stroke="${isSelLine ? '#fde047' : (b.isExpanded ? '#38bdf8' : '#334155')}" stroke-width="1.8"/>`);
+      convLayouts.forEach(c => {
+        const cY = c.midY - 22;
+        const cStroke = c.isExpanded ? '#a855f7' : '#475569';
+        const cArrow = c.isExpanded ? (isEn ? '▾ Collapse' : '▾ 收起') : (isEn ? `▸ ${c.lineCount} lines` : `▸ ${c.lineCount} 条主线`);
+        paths.push(`<path d="M ${rootX + 162} ${rootY + 28} C ${rootX + 188} ${rootY + 28}, ${c1X - 28} ${cY + 22}, ${c1X} ${cY + 22}" fill="none" stroke="${c.isExpanded ? '#a855f7' : '#334155'}" stroke-width="1.9"/>`);
         nodes.push(`
-          <g class="node-group" onclick="window.__toggleExpand('${esc(b.k)}')">
-            <rect x="${l1X}" y="${bY}" width="215" height="42" rx="8" fill="#111827" stroke="${strokeCol}" stroke-width="${(isSelLine || b.isExpanded) ? 2 : 1.5}"/>
-            <g onclick="event.stopPropagation();window.__toggleSelectLine('${esc(b.k)}')" style="cursor:pointer;">
-              <rect x="${l1X + 8}" y="${bY + 12}" width="18" height="18" rx="4" fill="${isSelLine ? '#38bdf8' : '#0f172a'}" stroke="#38bdf8" stroke-width="1.3"/>
-              <text x="${l1X + 17}" y="${bY + 25}" text-anchor="middle" fill="${isSelLine ? '#082f49' : '#94a3b8'}" font-size="11" font-weight="800">${isSelLine ? '✓' : '+'}</text>
-            </g>
-            <text x="${l1X + 33}" y="${bY + 17}" fill="#e2e8f0" font-size="12" font-weight="700">${esc(trunc(b.label, 13))}</text>
-            <text x="${l1X + 33}" y="${bY + 33}" fill="#94a3b8" font-size="10.5">L1/${esc(b.k)}</text>
-            <text x="${l1X + 205}" y="${bY + 33}" text-anchor="end" fill="${b.isExpanded ? '#38bdf8' : '#94a3b8'}" font-size="10.5" font-weight="700">${arrowIcon}</text>
+          <g class="node-group" onclick="window.__toggleConvExpand('${esc(c.cid)}')" oncontextmenu="window.__openCtx(event,'conv','${esc(c.cid)}')">
+            <rect x="${c1X}" y="${cY}" width="210" height="44" rx="9" fill="#171530" stroke="${cStroke}" stroke-width="${c.isExpanded ? 2 : 1.5}"/>
+            <text x="${c1X + 10}" y="${cY + 18}" fill="#f1f5f9" font-size="12" font-weight="700">💬 ${esc(trunc(c.title, 15))}</text>
+            <text x="${c1X + 10}" y="${cY + 34}" fill="#94a3b8" font-size="10">${isEn ? 'Right-click to rename/delete' : '右键可改名/删除'}</text>
+            <text x="${c1X + 200}" y="${cY + 34}" text-anchor="end" fill="${c.isExpanded ? '#c084fc' : '#94a3b8'}" font-size="10.5" font-weight="700">${cArrow}</text>
           </g>
         `);
 
-        if (b.isExpanded) {
-          b.list.forEach((item, idx) => {
-            const iy = b.startY + idx * leafGap;
-            const color = STATUS_COLORS[item.status] || '#94a3b8';
-            const hay = `${item.claim} ${item.evidence || ''} ${item.line} ${item.status}`.toLowerCase();
-            const isMatch = qTokens.length > 0 && qTokens.some(t => hay.includes(t));
-            if (isMatch) matches += 1;
-            const isSel = selectedId === item.id;
-            const pillW = isEn ? 60 : 44;
-            paths.push(`<path d="M ${l1X + 205} ${bY + 21} C ${l1X + 235} ${bY + 21}, ${l2X - 30} ${iy + 18}, ${l2X} ${iy + 18}" fill="none" stroke="${isMatch ? '#fde047' : color}" stroke-opacity="${isMatch ? 1 : 0.6}" stroke-width="${isMatch ? 2.2 : 1.5}"/>`);
+        if (c.isExpanded) {
+          c.branches.forEach(b => {
+            const bY = b.midY - 21;
+            const isSelLine = selectedLines.has(b.k);
+            const strokeCol = isSelLine ? '#fde047' : (b.isExpanded ? '#38bdf8' : '#475569');
+            const arrowIcon = b.isExpanded ? (isEn ? '▾ Collapse' : '▾ 收起') : (isEn ? `▸ Expand (${b.list.length})` : `▸ 展开 (${b.list.length})`);
+            paths.push(`<path d="M ${c1X + 210} ${cY + 22} C ${c1X + 235} ${cY + 22}, ${l1X - 25} ${bY + 21}, ${l1X} ${bY + 21}" fill="none" stroke="${isSelLine ? '#fde047' : (b.isExpanded ? '#38bdf8' : '#334155')}" stroke-width="1.7"/>`);
             nodes.push(`
-              <g class="node-group ${isSel ? 'node-selected' : ''} ${isMatch ? 'node-match' : ''}" onclick="window.__select('${esc(item.id)}')">
-                <rect x="${l2X}" y="${iy}" width="400" height="36" rx="7" fill="#0f172a" stroke="${color}" stroke-width="1.5"/>
-                <rect x="${l2X + 7}" y="${iy + 8}" width="${pillW}" height="20" rx="4" fill="${color}" fill-opacity="0.2"/>
-                <text x="${l2X + 7 + pillW / 2}" y="${iy + 22}" text-anchor="middle" fill="${color}" font-size="10" font-weight="700">${esc(stLabel(item.status))}</text>
-                <text x="${l2X + 14 + pillW}" y="${iy + 22}" fill="#e2e8f0" font-size="11.5">${esc(trunc(item.claim, 26))}</text>
+              <g class="node-group" onclick="window.__toggleExpand('${esc(b.k)}')" oncontextmenu="window.__openCtx(event,'line','${esc(b.k)}')">
+                <rect x="${l1X}" y="${bY}" width="215" height="42" rx="8" fill="#111827" stroke="${strokeCol}" stroke-width="${(isSelLine || b.isExpanded) ? 2 : 1.5}"/>
+                <g onclick="event.stopPropagation();window.__toggleSelectLine('${esc(b.k)}')" style="cursor:pointer;">
+                  <rect x="${l1X + 8}" y="${bY + 12}" width="18" height="18" rx="4" fill="${isSelLine ? '#38bdf8' : '#0f172a'}" stroke="#38bdf8" stroke-width="1.3"/>
+                  <text x="${l1X + 17}" y="${bY + 25}" text-anchor="middle" fill="${isSelLine ? '#082f49' : '#94a3b8'}" font-size="11" font-weight="800">${isSelLine ? '✓' : '+'}</text>
+                </g>
+                <text x="${l1X + 33}" y="${bY + 17}" fill="#e2e8f0" font-size="12" font-weight="700">${esc(trunc(b.label, 14))}</text>
+                <text x="${l1X + 33}" y="${bY + 33}" fill="#94a3b8" font-size="10">${isEn ? 'Right-click options' : '右键改名/删除'}</text>
+                <text x="${l1X + 205}" y="${bY + 33}" text-anchor="end" fill="${b.isExpanded ? '#38bdf8' : '#94a3b8'}" font-size="10.5" font-weight="700">${arrowIcon}</text>
               </g>
             `);
+
+            if (b.isExpanded) {
+              b.list.forEach((item, idx) => {
+                const iy = b.startY + idx * leafGap;
+                const color = STATUS_COLORS[item.status] || '#94a3b8';
+                const hay = `${item.claim} ${item.evidence || ''} ${item.line} ${item.status}`.toLowerCase();
+                const isMatch = qTokens.length > 0 && qTokens.some(t => hay.includes(t));
+                if (isMatch) matches += 1;
+                const isSel = selectedId === item.id;
+                const pillW = isEn ? 60 : 44;
+                paths.push(`<path d="M ${l1X + 215} ${bY + 21} C ${l1X + 240} ${bY + 21}, ${l2X - 25} ${iy + 18}, ${l2X} ${iy + 18}" fill="none" stroke="${isMatch ? '#fde047' : color}" stroke-opacity="${isMatch ? 1 : 0.6}" stroke-width="${isMatch ? 2.2 : 1.5}"/>`);
+                nodes.push(`
+                  <g class="node-group ${isSel ? 'node-selected' : ''} ${isMatch ? 'node-match' : ''}" onclick="window.__select('${esc(item.id)}')" oncontextmenu="window.__openCtx(event,'entry','${esc(item.id)}')">
+                    <rect x="${l2X}" y="${iy}" width="405" height="36" rx="7" fill="#0f172a" stroke="${color}" stroke-width="1.5"/>
+                    <rect x="${l2X + 7}" y="${iy + 8}" width="${pillW}" height="20" rx="4" fill="${color}" fill-opacity="0.2"/>
+                    <text x="${l2X + 7 + pillW / 2}" y="${iy + 22}" text-anchor="middle" fill="${color}" font-size="10" font-weight="700">${esc(stLabel(item.status))}</text>
+                    <text x="${l2X + 14 + pillW}" y="${iy + 22}" fill="#e2e8f0" font-size="11.5">${esc(trunc(item.claim, 26))}</text>
+                  </g>
+                `);
+              });
+            }
           });
         }
       });
@@ -799,7 +914,7 @@
       applyTransform();
       document.getElementById('matchHint').textContent = qTokens.length
         ? (isEn ? `${matches} matches` : `命中 ${matches} 项`)
-        : (isEn ? 'Click branch to expand · Wheel zoom · Drag pan' : '点击主线展开/收起 · 滚轮缩放 · 拖拽平移');
+        : (isEn ? 'Right-click any node to rename/delete · Wheel zoom · Drag pan' : '右键点击任意节点可改名/改状态/删除 · 滚轮缩放 · 拖拽平移');
     }
 
     function renderEditor() {
@@ -1104,6 +1219,164 @@
       if (activeLine) expandedLines.add(activeLine);
       renderAll();
     };
+    window.__toggleConvExpand = (cid) => {
+      if (expandedConvs.has(cid)) expandedConvs.delete(cid);
+      else expandedConvs.add(cid);
+      renderMindMap();
+    };
+    window.__addConvToMap = async (cid, title) => {
+      if (!inHost) return;
+      const res = await callServerTool('app_add_conversation', { conversationId: cid, title });
+      if (res && res.project) {
+        payload = res;
+        expandedConvs.add(cid);
+        if (res.addedConversation && res.addedConversation.lineKey) expandedLines.add(res.addedConversation.lineKey);
+        renderAll();
+        showToast(lang === 'en' ? `Added chat "${trunc(title, 16)}" to Mind-Map!` : `已将对话「${trunc(title, 16)}」加入脑图并自动开启主线！`);
+      }
+    };
+    window.__removeConv = async (cid) => {
+      if (!inHost) return;
+      const res = await callServerTool('app_remove_conversation', { conversationId: cid });
+      if (res && res.project) {
+        payload = res;
+        expandedConvs.delete(cid);
+        renderAll();
+        const ok = res.removeResult && res.removeResult.ok;
+        showToast(ok
+          ? (lang === 'en' ? `Removed chat ${cid} (Undo available)` : `已从脑图移除对话 ${cid}（可点撤销恢复）`)
+          : (res.removeResult && res.removeResult.error) || '移除失败', !ok);
+      }
+    };
+    let renameCallback = null;
+    function openRenameModal(title, initialVal, onOk) {
+      renameCallback = onOk;
+      document.getElementById('renameTitle').textContent = title;
+      const inp = document.getElementById('renameInput');
+      inp.value = initialVal || '';
+      document.getElementById('renameModal').classList.remove('hidden');
+      setTimeout(() => { inp.focus(); inp.select(); }, 20);
+    }
+    document.getElementById('renameCancelBtn').addEventListener('click', () => {
+      renameCallback = null;
+      document.getElementById('renameModal').classList.add('hidden');
+    });
+    document.getElementById('renameOkBtn').addEventListener('click', async () => {
+      const val = document.getElementById('renameInput').value.trim();
+      const fn = renameCallback;
+      renameCallback = null;
+      document.getElementById('renameModal').classList.add('hidden');
+      if (val && typeof fn === 'function') await fn(val);
+    });
+    document.getElementById('renameInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('renameOkBtn').click();
+      if (e.key === 'Escape') document.getElementById('renameCancelBtn').click();
+    });
+
+    function closeCtxMenu() {
+      document.getElementById('ctxMenu').classList.add('hidden');
+    }
+    window.addEventListener('click', closeCtxMenu);
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtxMenu(); });
+
+    window.__openCtx = (ev, kind, id) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!payload) return;
+      const menu = document.getElementById('ctxMenu');
+      const isEn = lang === 'en';
+      const items = [];
+
+      if (kind === 'conv') {
+        const c = (payload.project.conversations || {})[id];
+        if (!c) return;
+        items.push(`<button onclick="window.__renameConv('${esc(id)}','${esc(c.title).replace(/'/g, '')}')">✏ ${isEn ? 'Rename Chat' : '重命名此对话'}</button>`);
+        items.push(`<button onclick="window.__quickAddLineToConv('${esc(id)}')">➕ ${isEn ? 'New Workstream Here' : '在此对话下新建主线'}</button>`);
+        if (Object.keys(payload.project.conversations || {}).length > 1) {
+          items.push('<hr/>');
+          items.push(`<button class="danger" onclick="window.__removeConv('${esc(id)}')">🗑 ${isEn ? 'Remove Chat from Map' : '从脑图移除此对话'}</button>`);
+        }
+      } else if (kind === 'line') {
+        const label = (payload.project.lines || {})[id] || id;
+        const isSel = selectedLines.has(id);
+        items.push(`<button onclick="window.__renameLine('${esc(id)}','${esc(label).replace(/'/g, '')}')">✏ ${isEn ? 'Rename Workstream' : '重命名此主线'}</button>`);
+        items.push(`<button onclick="window.__toggleSelectLine('${esc(id)}')">${isSel ? '☐ ' + (isEn ? 'Unselect' : '取消选中合并') : '☑ ' + (isEn ? 'Select for Merge/Chat' : '选中(用于合并/新开对话)')}</button>`);
+        items.push('<hr/>');
+        items.push(`<button class="danger" onclick="window.__deleteLine('${esc(id)}')">🗑 ${isEn ? 'Delete Workstream' : '删除此主线'}</button>`);
+      } else if (kind === 'entry') {
+        items.push(`<button onclick="window.__select('${esc(id)}')">✏ ${isEn ? 'Edit Details' : '编辑详情'}</button>`);
+        items.push('<hr/>');
+        items.push(`<button onclick="window.__quickSetStatus('${esc(id)}','成立')">✅ ${isEn ? 'Mark Verified' : '标为：成立'}</button>`);
+        items.push(`<button onclick="window.__quickSetStatus('${esc(id)}','边缘')">⚠ ${isEn ? 'Mark Partial' : '标为：边缘'}</button>`);
+        items.push(`<button onclick="window.__quickSetStatus('${esc(id)}','阴性')">🚫 ${isEn ? 'Mark Rejected' : '标为：阴性（勿重踩）'}</button>`);
+        items.push(`<button onclick="window.__quickSetStatus('${esc(id)}','未验证')">🟣 ${isEn ? 'Mark Unverified' : '标为：未验证'}</button>`);
+        items.push('<hr/>');
+        items.push(`<button class="danger" onclick="window.__quickDeleteEntry('${esc(id)}')">🗑 ${isEn ? 'Delete Entry' : '删除此条目'}</button>`);
+      }
+
+      menu.innerHTML = items.join('');
+      menu.classList.remove('hidden');
+      const mx = Math.min(ev.clientX, window.innerWidth - 180);
+      const my = Math.min(ev.clientY, window.innerHeight - 210);
+      menu.style.left = `${Math.max(8, mx)}px`;
+      menu.style.top = `${Math.max(8, my)}px`;
+    };
+
+    window.__renameConv = (cid, currentTitle) => {
+      closeCtxMenu();
+      openRenameModal(lang === 'en' ? 'Rename Conversation' : '重命名对话', currentTitle || cid, async (val) => {
+        if (inHost) {
+          const res = await callServerTool('app_rename_conversation', { conversationId: cid, title: val });
+          if (res && res.project) { payload = res; renderAll(); showToast(lang === 'en' ? `Renamed to "${val}"` : `已改名为「${val}」`); }
+        }
+      });
+    };
+    window.__quickAddLineToConv = (cid) => {
+      closeCtxMenu();
+      openRenameModal(lang === 'en' ? 'New Workstream Name' : '新建主线名称', '', (val) => {
+        const key = 'line-' + Date.now().toString(36);
+        payload.project.lines[key] = val;
+        if (payload.project.conversations && payload.project.conversations[cid]) {
+          payload.project.conversations[cid].lines.push(key);
+          expandedConvs.add(cid);
+          expandedLines.add(key);
+        }
+        persistProject();
+      });
+    };
+    window.__renameLine = (lineKey, currentLabel) => {
+      closeCtxMenu();
+      openRenameModal(lang === 'en' ? 'Rename Workstream' : '重命名主线', currentLabel || lineKey, (val) => {
+        payload.project.lines[lineKey] = val;
+        persistProject();
+      });
+    };
+    window.__deleteLine = (lineKey) => {
+      closeCtxMenu();
+      delete payload.project.lines[lineKey];
+      payload.project.entries = payload.project.entries.filter(e => e.line !== lineKey);
+      Object.values(payload.project.conversations || {}).forEach(c => {
+        c.lines = (c.lines || []).filter(k => k !== lineKey);
+      });
+      selectedLines.delete(lineKey);
+      expandedLines.delete(lineKey);
+      if (activeLine === lineKey) activeLine = null;
+      persistProject();
+    };
+    window.__quickSetStatus = (entryId, st) => {
+      closeCtxMenu();
+      const e = payload.project.entries.find(x => x.id === entryId);
+      if (!e) return;
+      e.status = st;
+      e.provenance = 'human_review';
+      persistProject();
+    };
+    window.__quickDeleteEntry = (entryId) => {
+      closeCtxMenu();
+      payload.project.entries = payload.project.entries.filter(x => x.id !== entryId);
+      if (selectedId === entryId) selectedId = null;
+      persistProject();
+    };
     window.__toggleExpand = (k) => {
       if (expandedLines.has(k)) expandedLines.delete(k);
       else expandedLines.add(k);
@@ -1151,8 +1424,15 @@
     document.getElementById('addLineBtn').addEventListener('click', () => {
       const k = document.getElementById('newLineKey').value.trim();
       const n = document.getElementById('newLineName').value.trim();
+      const cid = document.getElementById('newLineConvSelect') && document.getElementById('newLineConvSelect').value;
       if (!k || !payload) return;
       payload.project.lines[k] = n || k;
+      if (cid && payload.project.conversations && payload.project.conversations[cid]) {
+        if (!payload.project.conversations[cid].lines.includes(k)) {
+          payload.project.conversations[cid].lines.push(k);
+        }
+        expandedConvs.add(cid);
+      }
       document.getElementById('newLineKey').value = '';
       document.getElementById('newLineName').value = '';
       persistProject();
@@ -1173,11 +1453,13 @@
     document.getElementById('searchInput').addEventListener('input', renderMindMap);
     document.getElementById('expandAllBtn').addEventListener('click', () => {
       if (!payload) return;
+      Object.keys(payload.project.conversations || {}).forEach(cid => expandedConvs.add(cid));
       Object.keys(payload.project.lines).forEach(k => expandedLines.add(k));
       renderMindMap();
     });
     document.getElementById('collapseAllBtn').addEventListener('click', () => {
       expandedLines.clear();
+      expandedConvs.clear();
       activeLine = null;
       renderAll();
     });

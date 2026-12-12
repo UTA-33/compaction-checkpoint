@@ -239,7 +239,40 @@ def load_project() -> dict:
             lines[entry["line"]] = entry["line"]
         cleaned_entries.append(entry)
 
-    return {"version": int(data.get("version") or 2), "lines": lines, "entries": cleaned_entries}
+    # Backward-compatible C1 conversation layer
+    raw_convs = data.get("conversations") if isinstance(data.get("conversations"), dict) else {}
+    conversations = {}
+    assigned_lines = set()
+    for cid, cobj in raw_convs.items():
+        if not isinstance(cobj, dict):
+            continue
+        c_lines = [str(k).strip() for k in (cobj.get("lines") or []) if str(k).strip() in lines]
+        assigned_lines.update(c_lines)
+        conversations[str(cid)] = {
+            "id": str(cid),
+            "title": str(cobj.get("title") or cid).strip(),
+            "lines": c_lines,
+        }
+
+    unassigned = [k for k in lines.keys() if k not in assigned_lines]
+    if unassigned or not conversations:
+        default_cid = "bafb2d81" if "bafb2d81" in conversations else (next(iter(conversations), "bafb2d81"))
+        if default_cid not in conversations:
+            conversations[default_cid] = {
+                "id": default_cid,
+                "title": "主对话 · Compaction Checkpoint",
+                "lines": [],
+            }
+        for k in unassigned:
+            if k not in conversations[default_cid]["lines"]:
+                conversations[default_cid]["lines"].append(k)
+
+    return {
+        "version": max(3, int(data.get("version") or 3)),
+        "conversations": conversations,
+        "lines": lines,
+        "entries": cleaned_entries,
+    }
 
 
 def create_snapshot(reason: str = "update") -> dict | None:
@@ -381,7 +414,34 @@ def save_project(proj: dict, reason: str = "edit") -> dict:
             entry["updatedAt"] = now_iso
         cleaned.append(entry)
 
-    out = {"version": max(2, int(proj.get("version") or 2)), "lines": lines, "entries": cleaned}
+    raw_convs = proj.get("conversations") if isinstance(proj.get("conversations"), dict) else {}
+    conversations = {}
+    assigned = set()
+    for cid, cobj in raw_convs.items():
+        if not isinstance(cobj, dict):
+            continue
+        c_lines = [str(k).strip() for k in (cobj.get("lines") or []) if str(k).strip() in lines]
+        assigned.update(c_lines)
+        conversations[str(cid)] = {
+            "id": str(cid),
+            "title": str(cobj.get("title") or cid).strip(),
+            "lines": c_lines,
+        }
+    unassigned = [k for k in lines.keys() if k not in assigned]
+    if unassigned or not conversations:
+        default_cid = next(iter(conversations), "bafb2d81")
+        if default_cid not in conversations:
+            conversations[default_cid] = {"id": default_cid, "title": "主对话 · Compaction Checkpoint", "lines": []}
+        for k in unassigned:
+            if k not in conversations[default_cid]["lines"]:
+                conversations[default_cid]["lines"].append(k)
+
+    out = {
+        "version": max(3, int(proj.get("version") or 3)),
+        "conversations": conversations,
+        "lines": lines,
+        "entries": cleaned,
+    }
     atomic_write_json(LIBRARY_PATH, out, allowed_root=KB_DIR)
     return out
 
@@ -854,6 +914,135 @@ def spawn_antigravity_conversation(title: str, prompt_text: str, tags: list[str]
         return {"ok": False, "error": str(exc)}
 
 
+def list_local_conversations(proj: dict, limit: int = 12) -> list[dict]:
+    """Pure local 0-cost scan of recent Antigravity conversations under BRAIN_DIR."""
+    if not BRAIN_DIR.exists():
+        return []
+    candidates = sorted(
+        BRAIN_DIR.glob("*/.system_generated/logs/transcript.jsonl"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )[:limit]
+    existing_convs = proj.get("conversations") or {}
+    out = []
+    for p in candidates:
+        full_id = p.parent.parent.parent.name
+        short_id = full_id[:8]
+        title = ""
+        turns = 0
+        has_user_request_tag = False
+        try:
+            with p.open("r", encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    s = ln.strip()
+                    if not s:
+                        continue
+                    try:
+                        rec = json.loads(s)
+                    except Exception:
+                        continue
+                    if rec.get("type") == "USER_INPUT" and rec.get("source") == "USER_EXPLICIT":
+                        raw_c = str(rec.get("content") or "")
+                        if "<USER_REQUEST>" in raw_c:
+                            has_user_request_tag = True
+                        turns += 1
+                        if not title:
+                            m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw_c, re.S)
+                            clean = (m.group(1) if m else raw_c).strip()
+                            clean = re.sub(r"[#`*]+", "", clean)
+                            clean = re.sub(r"\s+", " ", clean).strip()
+                            title = clean[:38]
+        except Exception:
+            continue
+        # Skip subagent transcripts and empty sessions (0 explicit user requests)
+        if turns == 0 or not has_user_request_tag:
+            continue
+        out.append({
+            "id": short_id,
+            "fullId": full_id,
+            "title": title or f"Conversation {short_id}",
+            "userTurns": turns,
+            "updatedAt": datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc).isoformat(),
+            "inMindMap": (short_id in existing_convs) or (full_id in existing_convs),
+        })
+    return out
+
+
+def add_conversation_to_mindmap(conv_id: str, title: str = "", initial_line_label: str = "") -> dict:
+    """Attach a local Antigravity conversation as a C1 node in library.json with an initial L1 workstream."""
+    proj = load_project()
+    cid = re.sub(r"[^A-Za-z0-9_-]", "", str(conv_id or ""))[:16] or f"conv-{int(time.time())}"
+    clean_title = str(title or f"对话 {cid}").strip()[:50]
+    convs = dict(proj.get("conversations") or {})
+    lines = dict(proj.get("lines") or {})
+
+    if cid in convs:
+        convs[cid]["title"] = clean_title or convs[cid]["title"]
+        line_key = convs[cid]["lines"][0] if convs[cid]["lines"] else None
+    else:
+        line_key = f"c-{cid[:6]}-1"
+        suffix = 1
+        while line_key in lines:
+            suffix += 1
+            line_key = f"c-{cid[:6]}-{suffix}"
+        lines[line_key] = str(initial_line_label or f"{clean_title[:14]} · 主线 1").strip()
+        convs[cid] = {
+            "id": cid,
+            "title": clean_title,
+            "lines": [line_key],
+        }
+
+    proj["conversations"] = convs
+    proj["lines"] = lines
+    saved = save_project(proj, reason=f"add-conv:{cid}")
+    return {"ok": True, "conversationId": cid, "lineKey": line_key, "project": saved}
+
+
+def remove_conversation_from_mindmap(conv_id: str) -> dict:
+    """Remove a C1 conversation node from library.json (prunes its empty lines; keeps lines with real entries)."""
+    proj = load_project()
+    cid = str(conv_id or "").strip()
+    convs = dict(proj.get("conversations") or {})
+    if cid not in convs:
+        return {"ok": False, "error": f"Conversation not found: {cid}", "project": proj}
+    if len(convs) <= 1:
+        return {"ok": False, "error": "Cannot remove the only remaining conversation node", "project": proj}
+
+    removed_lines = list(convs[cid].get("lines") or [])
+    del convs[cid]
+
+    lines = dict(proj.get("lines") or {})
+    entries = proj.get("entries") or []
+    used_lines = {e.get("line") for e in entries}
+    fallback_cid = next(iter(convs))
+    for lk in removed_lines:
+        if lk not in used_lines:
+            lines.pop(lk, None)
+        else:
+            if lk not in convs[fallback_cid]["lines"]:
+                convs[fallback_cid]["lines"].append(lk)
+
+    proj["conversations"] = convs
+    proj["lines"] = lines
+    saved = save_project(proj, reason=f"remove-conv:{cid}")
+    return {"ok": True, "removedId": cid, "project": saved}
+
+
+def rename_conversation(conv_id: str, new_title: str) -> dict:
+    proj = load_project()
+    cid = str(conv_id or "").strip()
+    convs = dict(proj.get("conversations") or {})
+    if cid not in convs:
+        return {"ok": False, "error": f"Conversation not found: {cid}", "project": proj}
+    clean = str(new_title or "").strip()[:50]
+    if not clean:
+        return {"ok": False, "error": "Title cannot be empty", "project": proj}
+    convs[cid]["title"] = clean
+    proj["conversations"] = convs
+    saved = save_project(proj, reason=f"rename-conv:{cid}")
+    return {"ok": True, "conversationId": cid, "title": clean, "project": saved}
+
+
 def build_state_payload(query: str = "") -> dict:
     proj = load_project()
     turns = load_turns()
@@ -881,6 +1070,7 @@ def build_state_payload(query: str = "") -> dict:
         "notesPath": str(NOTES_PATH),
         "telemetry": telemetry,
         "sessionMode": session_mode,
+        "localConversations": list_local_conversations(proj, 12),
         "snapshots": list_snapshots(8),
         "archives": read_l3_archives(6),
         "stats": {
@@ -1031,6 +1221,46 @@ TOOLS = [
         },
         "_meta": {"ui": {"visibility": ["app"]}},
     },
+    {
+        "name": "app_add_conversation",
+        "title": "Add Local Conversation to Mind-Map (App)",
+        "description": "App-only tool to attach a local Antigravity conversation as a C1 node with an initial L1 workstream.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversationId": {"type": "string"},
+                "title": {"type": "string"},
+                "initialLineLabel": {"type": "string"},
+            },
+            "required": ["conversationId"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_remove_conversation",
+        "title": "Remove Conversation from Mind-Map (App)",
+        "description": "App-only tool to remove an accidentally added C1 conversation node (with automatic rollback snapshot).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"conversationId": {"type": "string"}},
+            "required": ["conversationId"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_rename_conversation",
+        "title": "Rename Conversation Node (App)",
+        "description": "App-only tool to rename a C1 conversation node in the mind-map.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversationId": {"type": "string"},
+                "title": {"type": "string"},
+            },
+            "required": ["conversationId", "title"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
 
 
@@ -1123,6 +1353,34 @@ def handle_tool(name: str, args: dict) -> dict:
         return {
             "content": [{"type": "text", "text": json.dumps(rb, ensure_ascii=False)}],
             "structuredContent": {**payload, "rollbackResult": rb},
+        }
+
+    if name == "app_add_conversation":
+        res = add_conversation_to_mindmap(
+            conv_id=args.get("conversationId") or "",
+            title=args.get("title") or "",
+            initial_line_label=args.get("initialLineLabel") or "",
+        )
+        payload = build_state_payload("")
+        return {
+            "content": [{"type": "text", "text": json.dumps({"ok": res["ok"], "conversationId": res["conversationId"], "lineKey": res["lineKey"]}, ensure_ascii=False)}],
+            "structuredContent": {**payload, "addedConversation": {"id": res["conversationId"], "lineKey": res["lineKey"]}},
+        }
+
+    if name == "app_remove_conversation":
+        res = remove_conversation_from_mindmap(args.get("conversationId") or "")
+        payload = build_state_payload("")
+        return {
+            "content": [{"type": "text", "text": json.dumps({"ok": res["ok"], "error": res.get("error")}, ensure_ascii=False)}],
+            "structuredContent": {**payload, "removeResult": {"ok": res["ok"], "error": res.get("error")}},
+        }
+
+    if name == "app_rename_conversation":
+        res = rename_conversation(args.get("conversationId") or "", args.get("title") or "")
+        payload = build_state_payload("")
+        return {
+            "content": [{"type": "text", "text": json.dumps({"ok": res["ok"], "error": res.get("error")}, ensure_ascii=False)}],
+            "structuredContent": {**payload, "renameResult": {"ok": res["ok"], "error": res.get("error")}},
         }
 
     raise ValueError(f"Unknown tool: {name}")
