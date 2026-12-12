@@ -1,4 +1,4 @@
-# Compaction Checkpoint (v0.5.1) — 本地优先的认识论台账与确定性检查点渲染器
+# Compaction Checkpoint (v0.6.1) — 本地优先的认识论台账、确定性检查点渲染器与交互式脑图 MCP App
 
 [English](README.md) | 简体中文 | [在线脑图演示（示例数据）](https://uta-33.github.io/compaction-checkpoint/)
 
@@ -22,7 +22,7 @@
 
 | 平台 / 客户端 | 当前状态 | 说明 |
 | :--- | :--- | :--- |
-| **Google Antigravity** | **已实机验证** | 在 Windows + Python 3.14 实测跑通：全局插件 + 右侧栏/全屏交互式脑图 MCP App + 本地 `transcript.jsonl` 遥测 + 按对话独立三档开关（`官方` / `仅检查点` / `混合`）。见 [adapters/antigravity-plugin/](adapters/antigravity-plugin/README.md)。 |
+| **Google Antigravity** | **已实机验证** | 在 Windows + Python 3.14 实测跑通：全局插件 + 右侧栏/全屏 **4 层交互式脑图 MCP App**（`知识库 → 对话 → 主线 → 条目`，滚轮缩放、原生右键菜单、一键 `+ 选中` 合并主线新开对话或挂载当前上下文、执行前确认预览与一键回滚快照）+ 本地 `transcript.jsonl` 遥测 + 按对话独立三档开关（`官方` / `仅检查点` / `混合`）。见 [adapters/antigravity-plugin/](adapters/antigravity-plugin/README.md)。 |
 | **DeepSeek Harness (DSH)** | **已验证原型** | 原始 compaction 拦截原型：[`UTA-33/dsh-compaction-checkpoint`](https://github.com/UTA-33/dsh-compaction-checkpoint)。见 [adapters/dsh/](adapters/dsh/README.md)。 |
 | **Claude Code** | **接入文档（待端到端实机验收）** | 标准 stdio MCP 配置与 `CLAUDE.md` 协议：[adapters/claude-code/](adapters/claude-code/README.md)。 |
 | **Cursor** | **接入文档（待端到端实机验收）** | `.cursor/rules/compaction-checkpoint.mdc` 与 `.cursor/mcp.json`：[adapters/cursor/](adapters/cursor/README.md)。 |
@@ -33,10 +33,10 @@
 
 ## 证据边界：实测 / 估算 / 待验证
 
-* **已实测（单元测试 + 故障注入测试）**：运行 `python -m unittest discover -s tests -p "test_*.py" -v` 验证：普通轮次不自动标 `成立`、损坏 JSON 显式报错拒绝覆盖、路径越界拦截、L3 归档常见密钥脱敏、跨会话隔离与单对话三档开关。
+* **已实测（单元测试 + 故障注入测试，12/12 通过）**：运行 `python -m unittest discover -s tests -p "test_*.py" -v` 验证：普通轮次不自动标 `成立`、损坏 JSON 显式报错拒绝覆盖、路径越界拦截、L3 归档常见密钥脱敏、跨会话隔离、单对话三档开关、多主线模块化合并包构建、不可变回滚快照与 C1 对话层管理。
 * **已实测（可复现本地渲染性能脚本）**：运行 `python bench/run.py` 输出本机环境、数据规模、median / p95 / p99 耗时以及标注为 `estimated tokens (chars / 2.2)` 的体积数据。
 * **已实测（6 代真实长会话衰减实证）**：基于 DeepSeek Harness 真实分层日志（1 / 4 / 6 次压缩，详见 [eval/dsh-6gen-decay-study.md](eval/dsh-6gen-decay-study.md)）。在 6 代连续压缩会话（`session-84ac0d2b`，59.18 MB 原文）中，官方 LLM 摘要单次耗时 **`17.06 s – 30.64 s`**（累计 `134.76 s`）、正文占 `~3,210–7,629` 估算 Token，第 1 代的 20 个关键文件引用到第 2 代仅剩 **`1/20 (5%)`**、第 3 代归零，负向/失败提及从 `12` 次降至 `3` 次；而本地 IIPS 检查点（`bench/run.py`，90 条台账）中位数耗时 **`3.41 ms`**、渲染阶段 **`0` 模型调用**，且台账内 `成立`/`阴性` 条目跨代 **100% 确定性留存**。*(目前仅测了 DSH 日志，欢迎社区补充 Antigravity / Claude Code / Cursor / Codex 的实测对比！)*
-* **待验证（计划 v0.6）**：20–30 任务的四组对照接续实验（原始长上下文 vs 普通 LLM 摘要 vs IIPS 检查点 vs IIPS + LLM 混合），客观检验任务完成率与已否决路线重复率。
+* **待验证（计划 v0.7）**：20–30 任务的四组对照接续实验（原始长上下文 vs 普通 LLM 摘要 vs IIPS 检查点 vs IIPS + LLM 混合），客观检验任务完成率与已否决路线重复率。
 
 ---
 
