@@ -662,6 +662,15 @@ def search_entries(proj: dict, query: str, limit: int = 5, session_id: str | Non
     return results
 
 
+def _provenance_tag(entry: dict) -> str:
+    p = str(entry.get("provenance") or "user").strip().lower()
+    if p in ("human", "human_review", "user"):
+        return "human"
+    if p in ("agent", "model", "llm"):
+        return "agent"
+    return p or "user"
+
+
 def render_checkpoint(proj: dict, query: str = "", session_id: str | None = None, turns: list | None = None) -> tuple[str, float]:
     t0 = time.perf_counter()
     by_line = {k: {"成立": 0, "边缘": 0, "阴性": 0, "未验证": 0} for k in proj["lines"]}
@@ -674,12 +683,12 @@ def render_checkpoint(proj: dict, query: str = "", session_id: str | None = None
         for k, c in by_line.items()
     ]
     neg_lines = [
-        f"- [{e['line']}][阴性/勿重踩] {e['claim']}" + (f" (条件: {e['scope']})" if e.get("scope") else "")
+        f"- [{e['line']}][阴性/勿重踩][{_provenance_tag(e)}] {e['claim']}" + (f" (条件: {e['scope']})" if e.get("scope") else "")
         for e in proj["entries"]
         if e["status"] == "阴性"
     ]
     open_lines = [
-        f"- [{e['line']}][{e['status']}] {e['claim']}"
+        f"- [{e['line']}][{e['status']}][{_provenance_tag(e)}] {e['claim']}"
         for e in proj["entries"]
         if e["status"] in ("边缘", "未验证")
     ]
@@ -690,7 +699,10 @@ def render_checkpoint(proj: dict, query: str = "", session_id: str | None = None
         if hits:
             blocks.append(
                 "### IIPS 关键词召回\n"
-                + "\n".join(f"- [{h['line']}][{h['status']}][{h.get('recordType', 'fact')}] {h['claim']}" for h in hits)
+                + "\n".join(
+                    f"- [{h['line']}][{h['status']}][{h.get('recordType', 'fact')}][{_provenance_tag(h)}] {h['claim']}"
+                    for h in hits
+                )
             )
     if open_lines:
         blocks.append("### 待推进 / 边缘项\n" + "\n".join(open_lines[:6]))
@@ -1252,6 +1264,163 @@ def rename_conversation(conv_id: str, new_title: str) -> dict:
     return {"ok": True, "conversationId": cid, "title": clean, "project": saved}
 
 
+def _tokenize_context_vec(text: str) -> list[str]:
+    s = (text or "").lower()
+    en = re.findall(r"[a-z][a-z0-9_-]{1,20}", s)
+    zh_chunks = re.findall(r"[\u4e00-\u9fff]{2,}", s)
+    zh_grams: list[str] = []
+    for chunk in zh_chunks:
+        if len(chunk) <= 4:
+            zh_grams.append(chunk)
+        for i in range(len(chunk) - 1):
+            zh_grams.append(chunk[i : i + 2])
+    return en + zh_grams
+
+
+def _cosine_counter(v1: dict[str, int], v2: dict[str, int]) -> float:
+    if not v1 or not v2:
+        return 0.0
+    common = set(v1.keys()) & set(v2.keys())
+    dot = sum(v1[k] * v2[k] for k in common)
+    n1 = math.sqrt(sum(v * v for v in v1.values()))
+    n2 = math.sqrt(sum(v * v for v in v2.values()))
+    return dot / (n1 * n2) if n1 and n2 else 0.0
+
+
+def _score_context_vector(text: str) -> list[dict]:
+    prototypes = [
+        ("research", "科研严谨核验", "Research & Verification",
+         "数据 实验 验证 对比 自欺 误差 样本 阴性 证据 公知 原创 公式 指标 统计 日志 压缩 留存 评估 分析 复测 严谨 真实 benchmark eval"),
+        ("brainstorm", "脑洞跳跃探索", "Creative Leap & Modeling",
+         "想法 联想 跳跃 脑图 大脑 意识 习惯 卦象 岔路口 模型 推演 玄学 规律 编码 向量 语境 类人 可能 如果 感觉 探索 未来 idea"),
+        ("engineering", "工程工具交付", "Engineering & UI Delivery",
+         "插件 代码 bug 修复 更新 界面 侧边栏 右键 改名 删除 同步 按钮 跳转 打开 文件 网页 html github 安装 报错 权限 刷新"),
+        ("outreach", "对外传播表达", "Community & Outreach",
+         "发帖 文章 知乎 reddit google 社区 评论 回复 英文 标题 截图 推广 浏览 点击 star 展示 简短 自然 好看 流量"),
+        ("casual", "轻松日常互动", "Casual & Check-in",
+         "哈哈 谢谢 好了 可以 挺好 走吧 不错 温柔 喜欢 酷 累了 休息 聊聊 先这样 懂了 没问题"),
+    ]
+    q_counts: dict[str, int] = {}
+    for tok in _tokenize_context_vec(text):
+        q_counts[tok] = q_counts.get(tok, 0) + 1
+    out = []
+    for key, zh, en, seeds in prototypes:
+        p_counts: dict[str, int] = {}
+        for tok in _tokenize_context_vec(seeds):
+            p_counts[tok] = p_counts.get(tok, 0) + 1
+        sc = round(_cosine_counter(q_counts, p_counts), 4)
+        out.append({"key": key, "labelZh": zh, "labelEn": en, "score": sc})
+    out.sort(key=lambda x: x["score"], reverse=True)
+    return out
+
+
+def read_brain_context_telemetry() -> dict:
+    """Pure local 0-LLM-call context vector, local time-of-day rhythm, and implicit voice fingerprint scanner."""
+    now_local = datetime.now().astimezone()
+    h = now_local.hour
+    if 6 <= h < 9:
+        slot_zh, slot_en, energy_zh, energy_en, style_zh, style_en = (
+            "清晨 (06:00–09:00)", "Early Morning (06–09)", "刚启动", "Warming Up",
+            "简洁清晰、先给要点", "Concise, key takeaways first"
+        )
+    elif 9 <= h < 12:
+        slot_zh, slot_en, energy_zh, energy_en, style_zh, style_en = (
+            "上午高效 (09:00–12:00)", "Morning Focus (09–12)", "高专注", "Peak Focus",
+            "适合深入推演与结构化对比", "Deep analysis & structured comparisons"
+        )
+    elif 12 <= h < 18:
+        slot_zh, slot_en, energy_zh, energy_en, style_zh, style_en = (
+            "下午推进 (12:00–18:00)", "Afternoon Flow (12–18)", "中高", "Steady Flow",
+            "高效执行、表格直观、少废话", "Action-oriented, tables over prose"
+        )
+    elif 18 <= h < 23:
+        slot_zh, slot_en, energy_zh, energy_en, style_zh, style_en = (
+            "晚间创作 (18:00–23:00)", "Evening Creative (18–23)", "灵感活跃", "Creative Peak",
+            "鼓励跳跃联想 + 视觉化落地", "Associative leaps + visual prototypes"
+        )
+    else:
+        slot_zh, slot_en, energy_zh, energy_en, style_zh, style_en = (
+            "深夜/凌晨 (23:00–06:00)", "Late Night (23–06)", "易疲劳", "Low-Strain",
+            "极简省眼、温柔节奏、不堆砌长文", "Ultra-brief, gentle pacing, low cognitive load"
+        )
+
+    pos_kws = ["可以", "好了", "对吧", "挺好", "很好", "喜欢", "酷", "走吧", "不错", "太棒"]
+    neg_kws = ["别", "不要", "没太懂", "没懂", "不太一样", "麻烦", "有问题", "没了", "删不掉", "打不开", "难看"]
+    msgs: list[str] = []
+    latest_msg = ""
+    latest_mtime = -1.0
+
+    if BRAIN_DIR.exists():
+        for p in BRAIN_DIR.glob("*/.system_generated/logs/transcript.jsonl"):
+            try:
+                mt = p.stat().st_mtime
+                last_in_file = ""
+                with p.open("r", encoding="utf-8", errors="replace") as f:
+                    for ln in f:
+                        s = ln.strip()
+                        if not s:
+                            continue
+                        try:
+                            rec = json.loads(s)
+                        except Exception:
+                            continue
+                        if rec.get("type") == "USER_INPUT" and rec.get("source") == "USER_EXPLICIT":
+                            raw = str(rec.get("content") or "")
+                            m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw, re.S)
+                            if not m:
+                                continue
+                            clean = re.sub(r"\s+", " ", m.group(1)).strip()
+                            if clean and not clean.startswith("/"):
+                                msgs.append(clean)
+                                last_in_file = clean
+                if last_in_file and mt > latest_mtime:
+                    latest_mtime = mt
+                    latest_msg = last_in_file
+            except Exception:
+                continue
+
+    pos_counts: dict[str, int] = {}
+    neg_counts: dict[str, int] = {}
+    for msg in msgs:
+        for kw in pos_kws:
+            if kw in msg:
+                pos_counts[kw] = pos_counts.get(kw, 0) + 1
+        for kw in neg_kws:
+            if kw in msg:
+                neg_counts[kw] = neg_counts.get(kw, 0) + 1
+
+    top_pos = [{"word": k, "count": v} for k, v in sorted(pos_counts.items(), key=lambda x: x[1], reverse=True)[:6]]
+    top_neg = [{"word": k, "count": v} for k, v in sorted(neg_counts.items(), key=lambda x: x[1], reverse=True)[:6]]
+    avg_chars = round(sum(len(m) for m in msgs) / len(msgs), 1) if msgs else 0.0
+    short_pct = round(sum(1 for m in msgs if len(m) <= 30) / len(msgs) * 100.0, 1) if msgs else 0.0
+
+    profile_path = KB_DIR.parent / "brain-profile" / "brain_profile.md"
+    has_profile = profile_path.exists()
+
+    return {
+        "localTime": now_local.strftime("%Y-%m-%d %H:%M"),
+        "tzName": str(now_local.tzname() or "Local"),
+        "hour": h,
+        "slotZh": slot_zh,
+        "slotEn": slot_en,
+        "energyZh": energy_zh,
+        "energyEn": energy_en,
+        "styleZh": style_zh,
+        "styleEn": style_en,
+        "latestMessage": latest_msg[:120],
+        "contextScores": _score_context_vector(latest_msg),
+        "fingerprint": {
+            "totalMsgs": len(msgs),
+            "avgChars": avg_chars,
+            "shortMsgRatioPct": short_pct,
+            "topPositive": top_pos,
+            "topNegative": top_neg,
+        },
+        "hasBrainProfile": has_profile,
+        "brainProfilePath": str(profile_path) if has_profile else "",
+    }
+
+
 def build_state_payload(query: str = "") -> dict:
     proj = load_project()
     turns = load_turns()
@@ -1292,6 +1461,7 @@ def build_state_payload(query: str = "") -> dict:
         "sessionMode": session_mode,
         "localConversations": local_convs,
         "convStats": conv_stats,
+        "brainContext": read_brain_context_telemetry(),
         "snapshots": list_snapshots(8),
         "archives": read_l3_archives(6),
         "stats": {
@@ -1314,6 +1484,12 @@ TOOLS = [
         "name": "open_mindmap",
         "title": "IIPS 脑图与知识库",
         "description": "Open the interactive IIPS Mind-Map, auditable epistemic ledger, and local telemetry panel.",
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1334,6 +1510,12 @@ TOOLS = [
         "name": "iips_search",
         "title": "IIPS 关键词检索",
         "description": "Search ledger facts and session-scoped turn observations using the IIPS inverted index.",
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1348,6 +1530,12 @@ TOOLS = [
         "name": "iips_render_checkpoint",
         "title": "渲染 IIPS 检查点",
         "description": "Deterministically render <compacted-summary> from local library.json (0 LLM calls during rendering).",
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1359,6 +1547,12 @@ TOOLS = [
         "name": "iips_consolidate_turn",
         "title": "归档并巩固本轮对话",
         "description": "Fail-closed archive raw turn to L3 JSONL (with secret redaction), record an unverified turn_observation, optionally update facts, and render checkpoint.",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1375,6 +1569,12 @@ TOOLS = [
         "name": "app_load_state",
         "title": "Load KB State (App)",
         "description": "App-only tool to fetch the latest library.json state and live telemetry.",
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
         "_meta": {"ui": {"visibility": ["app"]}},
     },
@@ -1382,6 +1582,12 @@ TOOLS = [
         "name": "app_save_project",
         "title": "Save KB Project (App)",
         "description": "App-only tool to persist library.json edits atomically to disk.",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {"project": {"type": "object"}},
@@ -1393,6 +1599,12 @@ TOOLS = [
         "name": "app_set_session_mode",
         "title": "Set Per-Conversation Mode (App)",
         "description": "App-only tool to switch this conversation between off (official), template (checkpoint only), and both (hybrid).",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1407,6 +1619,12 @@ TOOLS = [
         "name": "app_build_bundle",
         "title": "Build Modular Workstream Bundle (App)",
         "description": "App-only tool to package 1 or more selected L1 workstreams into a deterministic checkpoint prompt for starting/merging/injecting conversations.",
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1422,6 +1640,12 @@ TOOLS = [
         "name": "app_spawn_conversation",
         "title": "Spawn New Conversation with Workstream Bundle (App)",
         "description": "App-only fallback tool to create a new Antigravity conversation seeded with selected workstream checkpoints.",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1436,6 +1660,12 @@ TOOLS = [
         "name": "app_rollback_snapshot",
         "title": "Rollback Ledger Snapshot (App)",
         "description": "App-only tool to roll back library.json to a previous automatic snapshot.",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {"snapshotId": {"type": "string"}},
@@ -1446,6 +1676,12 @@ TOOLS = [
         "name": "app_add_conversation",
         "title": "Add Local Conversation to Mind-Map (App)",
         "description": "App-only tool to attach a local Antigravity conversation as a C1 node with an initial L1 workstream.",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1461,6 +1697,12 @@ TOOLS = [
         "name": "app_remove_conversation",
         "title": "Remove Conversation from Mind-Map (App)",
         "description": "App-only tool to remove an accidentally added C1 conversation node (with automatic rollback snapshot).",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {"conversationId": {"type": "string"}},
@@ -1472,6 +1714,12 @@ TOOLS = [
         "name": "app_rename_conversation",
         "title": "Rename Conversation Node (App)",
         "description": "App-only tool to rename a C1 conversation node in the mind-map.",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1486,6 +1734,12 @@ TOOLS = [
         "name": "app_sync_conversation",
         "title": "Sync Conversation Turns to Mind-Map (App)",
         "description": "App-only tool to deterministically extract new user milestones and artifacts from a local conversation transcript (0 LLM calls, unverified turn_observations).",
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
