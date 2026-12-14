@@ -1,5 +1,7 @@
 # Compaction Checkpoint (v0.6.1) — Local-First Epistemic Ledger, Deterministic Checkpoint Renderer & Interactive Mind-Map MCP App
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/uta-33-compaction-checkpoint-8yfnek?v=ae4c1d0c22e9185f3d47df4040af9935)](https://m8ven.ai/mcp/uta-33-compaction-checkpoint-8yfnek?s=readme)
+
 English | [简体中文](README_ZH.md) | [Interactive Browser Demo (Example Fixture)](https://uta-33.github.io/compaction-checkpoint/)
 
 > **A local-first epistemic ledger and deterministic checkpoint renderer for MCP-compatible clients and CLI-capable agents.**
