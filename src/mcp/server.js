@@ -30,6 +30,12 @@ const TOOLS = [
   {
     name: 'checkpoint_consolidate_turn',
     description: 'Consolidate a conversation turn: archive raw messages to L3 JSONL, extract keywords, rebuild the L0/L1/L2 IIPS directory & inverted index, and render a fresh checkpoint.',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -59,6 +65,12 @@ const TOOLS = [
   {
     name: 'checkpoint_search',
     description: 'Search historical facts and consolidated turns using the IIPS hierarchical directory and inverted keyword index.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -73,6 +85,12 @@ const TOOLS = [
   {
     name: 'checkpoint_render',
     description: 'Render a deterministic <compacted-summary> checkpoint from local library.json, IIPS index, and handoff notes.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -84,6 +102,12 @@ const TOOLS = [
   {
     name: 'checkpoint_record_fact',
     description: 'Add or update an epistemic fact (成立/边缘/阴性/未验证) in library.json and refresh the IIPS index.',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       properties: {
