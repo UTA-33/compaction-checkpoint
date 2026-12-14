@@ -216,6 +216,79 @@ class TestIIPSServer(unittest.TestCase):
         self.assertNotIn("conv9988", proj_after["conversations"])
         self.assertNotIn(added["lineKey"], proj_after["lines"])
 
+    def test_all_tools_declare_four_boolean_mcp_annotations(self):
+        required_hints = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+        self.assertGreaterEqual(len(server.TOOLS), 14)
+        for tool in server.TOOLS:
+            ann = tool.get("annotations")
+            self.assertIsInstance(ann, dict, f"Tool {tool['name']} missing annotations")
+            for hint in required_hints:
+                self.assertIn(hint, ann, f"Tool {tool['name']} missing {hint}")
+                self.assertIsInstance(ann[hint], bool, f"Tool {tool['name']}.{hint} must be bool")
+
+    def test_provenance_distinction_surfaced_in_rendered_checkpoint(self):
+        server.save_project({
+            "lines": {"exp": "实验主线"},
+            "entries": [
+                {"id": "h1", "line": "exp", "status": "阴性", "provenance": "human_review", "claim": "人类否决的高风险方案"},
+                {"id": "a1", "line": "exp", "status": "边缘", "provenance": "agent", "claim": "模型提议的待确认假设"},
+            ],
+        })
+        cp, _ = server.render_checkpoint(server.load_project(), query="方案 假设")
+        self.assertIn("[human]", cp)
+        self.assertIn("[agent]", cp)
+
+    def test_full_mcp_tool_handler_coverage(self):
+        # Explicitly exercise every declared MCP tool by name for 100% tool test coverage
+        r_open = server.handle_tool("open_mindmap", {"query": ""})
+        self.assertIn("structuredContent", r_open)
+
+        r_load = server.handle_tool("app_load_state", {"query": ""})
+        self.assertIn("project", r_load["structuredContent"])
+
+        r_save = server.handle_tool("app_save_project", {
+            "project": {"lines": {"l1": "主线 1"}, "entries": [{"id": "t1", "line": "l1", "status": "成立", "claim": "基准测试通过"}]}
+        })
+        self.assertIn("project", r_save["structuredContent"])
+
+        r_search = server.handle_tool("iips_search", {"query": "基准测试"})
+        self.assertTrue(len(r_search["structuredContent"]["hits"]) >= 1)
+
+        r_render = server.handle_tool("iips_render_checkpoint", {"query": "基准测试"})
+        self.assertIn("<compacted-summary", r_render["content"][0]["text"])
+
+        r_cons = server.handle_tool("iips_consolidate_turn", {"sessionId": "cov1", "line": "l1", "userMessage": "测试巩固工具"})
+        self.assertIn("archiveFile", r_cons["structuredContent"])
+
+        r_mode = server.handle_tool("app_set_session_mode", {"conversationId": "cov1", "mode": "both"})
+        self.assertEqual(r_mode["structuredContent"]["sessionMode"], "both")
+
+        r_bundle = server.handle_tool("app_build_bundle", {"lines": ["l1"], "mode": "new"})
+        self.assertIn("<compacted-summary", r_bundle["structuredContent"]["promptText"])
+
+        orig_ls = server.os.environ.pop("ANTIGRAVITY_LS_ADDRESS", None)
+        try:
+            r_spawn = server.handle_tool("app_spawn_conversation", {"lines": ["l1"]})
+        finally:
+            if orig_ls is not None:
+                server.os.environ["ANTIGRAVITY_LS_ADDRESS"] = orig_ls
+        self.assertIn("bundle", r_spawn["structuredContent"])
+
+        r_rb = server.handle_tool("app_rollback_snapshot", {})
+        self.assertIn("rollbackResult", r_rb["structuredContent"])
+
+        r_add = server.handle_tool("app_add_conversation", {"conversationId": "cov_sync", "title": "测试同步"})
+        self.assertEqual(r_add["structuredContent"]["addedConversation"]["id"], "cov_sync")
+
+        r_sync = server.handle_tool("app_sync_conversation", {"conversationId": "cov_sync"})
+        self.assertIn("syncResult", r_sync["structuredContent"])
+
+        r_ren = server.handle_tool("app_rename_conversation", {"conversationId": "cov_sync", "title": "新名字"})
+        self.assertTrue(r_ren["structuredContent"]["renameResult"]["ok"])
+
+        r_rem = server.handle_tool("app_remove_conversation", {"conversationId": "cov_sync"})
+        self.assertTrue(r_rem["structuredContent"]["removeResult"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
